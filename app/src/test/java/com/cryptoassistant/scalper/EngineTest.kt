@@ -92,6 +92,9 @@ class EngineTest {
     private class MemoryLedger(var snapshot: LedgerSnapshot): LedgerStore {
         var failClose=false
         override fun load()=snapshot
+        override fun cashFlow(flow: CashFlow,balance: Double) {
+            snapshot=snapshot.copy(balance=balance,cashFlows=snapshot.cashFlows+flow)
+        }
         override fun open(saved: SavedPosition) {
             snapshot=snapshot.copy(positions=snapshot.positions+saved,usedBars=snapshot.usedBars+(saved.symbol to saved.usedBar))
         }
@@ -134,6 +137,42 @@ class EngineTest {
         assertEquals(a2.balance,a3.balance,1e-10)
         e3.quote(Quote(100.1,100.11,now+3),now+3)
         assertEquals(1,a3.history.size)
+    }
+    @Test fun fundingDoesNotAlterTradeHistoryAndProtectsMargin() {
+        val p=Position(Side.LONG,100.0,0.5,Settings(),60_000L)
+        val trade=Trade(Side.SHORT,100.0,99.0,2.0,0.1,"TP","ETHUSDT")
+        val store=MemoryLedger(LedgerSnapshot(102.0,listOf(trade),
+            listOf(SavedPosition("BTCUSDT",p,60_000)),mapOf("BTCUSDT" to 60_000L)))
+        val a=VirtualAccount().apply { attach(store,setOf("BTCUSDT","ETHUSDT")) }
+        assertTrue(a.adjustFunds(50.0,1000L))
+        assertEquals(152.0,a.balance,1e-10)
+        assertFalse(a.adjustFunds(-143.0,2000L))
+        assertTrue(a.adjustFunds(-142.0,2000L))
+        assertFalse(a.adjustFunds(-0.01,3000L))
+        assertFalse(a.adjustFunds(Double.NaN,3000L))
+        assertEquals(10.0,a.balance,1e-10)
+        assertEquals(10.0,a.reserved,1e-10)
+        assertEquals(0.0,a.available,1e-10)
+        assertEquals(listOf(trade),a.history)
+        val restored=VirtualAccount().apply { attach(store,setOf("BTCUSDT","ETHUSDT")) }
+        assertEquals(a.balance,restored.balance,1e-10)
+        assertEquals(-92.0,restored.netFunding,1e-10)
+        assertEquals(2,restored.cashFlows.size)
+        assertEquals(100.0,restored.balance-restored.history.sumOf { it.net }-restored.netFunding,1e-10)
+    }
+    @Test fun failedFundingDoesNotChangeBalance() {
+        val original=LedgerSnapshot(100.0,emptyList(),emptyList(),emptyMap())
+        val store=object:LedgerStore {
+            override fun load()=original
+            override fun open(saved:SavedPosition)=Unit
+            override fun trail(saved:SavedPosition)=Unit
+            override fun close(trade:Trade,balance:Double,usedBar:Long)=Unit
+            override fun cashFlow(flow:CashFlow,balance:Double) { error("write failed") }
+        }
+        val a=VirtualAccount().apply { attach(store,emptySet()) }
+        try { a.adjustFunds(20.0,1000L); fail("Expected failure") } catch(_:IllegalStateException) {}
+        assertEquals(100.0,a.balance,1e-10)
+        assertTrue(a.cashFlows.isEmpty())
     }
     @Test fun staleQuoteCannotOpen() {
         val e=Engine()
