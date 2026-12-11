@@ -90,7 +90,7 @@ class MainActivity : Activity() {
             setPadding(dp(16),dp(12),dp(16),dp(20))
             setBackgroundColor(Color.rgb(13,20,33))
         }
-        val scroll = ScrollView(this).apply { fitsSystemWindows=true; fillViewport=true; addView(panel) }
+        val scroll = ScrollView(this).apply { fitsSystemWindows=true; isFillViewport=true; addView(panel) }
         setContentView(scroll)
         label("CRYPTO ASSISTANT",26)
         label("MA SCALPER  /  VIRTUAL",12).setTextColor(blue)
