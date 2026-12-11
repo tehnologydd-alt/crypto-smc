@@ -1,0 +1,46 @@
+package com.cryptoassistant.scalper
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class EngineTest {
+    @Test fun feesAndPricesForBothSides() {
+        for (side in Side.entries) {
+            val p = Position(side,100.0,0.5,Settings(),0)
+            assertEquals(-0.001,p.netRate(100.0),1e-10)
+            assertEquals(p.stopNet,p.netRate(p.stopPrice()),1e-10)
+            assertEquals(p.settings.target,p.netRate(p.targetPrice()),1e-10)
+        }
+    }
+    @Test fun stopNeverMovesBackward() {
+        val p = Position(Side.LONG,100.0,1.0,Settings(),0)
+        fun price(rate: Double) = p.entry*(1+p.settings.fee+rate)/(1-p.settings.fee)
+        assertNull(p.update(price(0.0011)))
+        val first = p.stopNet
+        assertTrue(first >= 0)
+        assertNull(p.update(price(0.0025)))
+        val second = p.stopNet
+        assertTrue(second > first)
+        assertNull(p.update(price(0.002)))
+        assertEquals(second,p.stopNet,1e-10)
+        assertEquals("SL",p.update(price(0.001)))
+    }
+    @Test fun shortTakeProfit() {
+        val p=Position(Side.SHORT,100.0,1.0,Settings(),0)
+        assertEquals("TP",p.update(99.5))
+    }
+    @Test fun missingCandleInvalidatesWarmup() {
+        val s=Series(60_000)
+        for(i in 1..120) s.add(Candle(i*60_000L,100.0+i,1.0))
+        assertNotNull(s.averages())
+        assertFalse(s.add(Candle(120*60_000L,200.0,1.0)))
+        s.add(Candle(122*60_000L,220.0,1.0))
+        assertNull(s.averages())
+    }
+    @Test fun staleQuoteCannotOpen() {
+        val e=Engine()
+        e.enabled=true
+        e.quote(Quote(99.0,100.0,0),10_000)
+        assertNull(e.position)
+    }
+}
