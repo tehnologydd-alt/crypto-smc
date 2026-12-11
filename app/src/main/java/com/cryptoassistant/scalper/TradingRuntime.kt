@@ -20,6 +20,7 @@ class TradingRuntime private constructor(private val context: Context) {
         private set
     private val ledger=SqlLedger(context)
     val events=EventCenter(context)
+    val signalAudit=SignalAudit(context)
     var storageReady=false
         private set
     var storageError: String?=null
@@ -27,7 +28,7 @@ class TradingRuntime private constructor(private val context: Context) {
     val assets=listOf("BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT")
     data class MarketState(val engine: Engine,var generation: Int=0,var book: WebSocket?=null,
         var market: WebSocket?=null,var latest: Quote?=null,var marketAt: Long=0,
-        var liveCandle: Candle?=null,var status: String="Отключено")
+        var liveCandle: Candle?=null,var status: String="Отключено",var audited:EntryDecision?=null)
     var markets=assets.associateWith { name -> MarketState(Engine(account).apply { selectSymbol(name) }) }
         private set
     private val handler=Handler(Looper.getMainLooper())
@@ -177,6 +178,8 @@ class TradingRuntime private constructor(private val context: Context) {
         val before=m.engine.position?.copy()
         val oldCount=account.history.size
         m.engine.quote(q,now)
+        val decision=m.engine.lastDecision
+        if(decision!=null && decision!=m.audited && signalAudit.record(name,decision)) m.audited=decision
         val after=m.engine.position
         if(before==null && after!=null) {
             events.publish(TradeEvent(EventKind.ENTRY,name,now,name+" · "+after.side.name,
