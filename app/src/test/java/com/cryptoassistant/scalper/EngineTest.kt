@@ -37,6 +37,22 @@ class EngineTest {
         s.add(Candle(122*60_000L,220.0,1.0))
         assertNull(s.averages())
     }
+    @Test fun liveChartDoesNotChangeClosedSignal() {
+        val s=Series(60_000)
+        for(i in 1..120) s.add(Candle(i*60_000L,100.0+i,1.0))
+        val before=s.averages()
+        val chart=s.chartPoints(Candle(121*60_000L,225.0,2.0,220.0,226.0,219.0))
+        assertEquals(60,chart.size)
+        assertEquals(225.0,chart.last().candle.close,1e-10)
+        assertEquals(before,s.averages())
+        assertEquals(120*60_000L,s.lastTime)
+        assertEquals(before!!.fast,s.chartPoints().last().fast,1e-10)
+    }
+    @Test fun malformedOhlcIsRejected() {
+        val s=Series(60_000)
+        assertFalse(s.add(Candle(60_000,100.0,1.0,99.0,98.0,97.0)))
+        assertTrue(s.chartPoints().isEmpty())
+    }
     @Test fun staleQuoteCannotOpen() {
         val e=Engine()
         e.enabled=true
