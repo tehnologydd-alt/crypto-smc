@@ -598,8 +598,8 @@ class MainActivity : Activity() {
         (emptyPositions.parent as View).visibility=if(count==0) View.VISIBLE else View.GONE
         val dataReady=runtime.readyCount(now)
         val monitored=runtime.monitoredAssets
-        trackingLabel.text="Наблюдение: "+monitored.size+" · "+runtime.selectedAssets.joinToString(", ")
-            +(if(monitored.size>runtime.selectedAssets.size) " · + открытые позиции" else "")
+        trackingLabel.text="Наблюдение: "+monitored.size+" · "+runtime.selectedAssets.joinToString(", ")+
+            (if(monitored.size>runtime.selectedAssets.size) " · + открытые позиции" else "")
         headerStatus.text=if(storageError!=null || serviceError!=null) "ОШИБКА" else if(runtime.running) "● "+dataReady+"/"+monitored.size else "● OFF"
         headerStatus.setTextColor(if(storageError!=null || serviceError!=null) red else if(runtime.running && dataReady==monitored.size) green else muted)
         accountValue.text=if(storageReady) money(account.balance)+" USDT" else "—"
