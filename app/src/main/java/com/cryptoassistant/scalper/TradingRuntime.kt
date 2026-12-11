@@ -32,14 +32,17 @@ class TradingRuntime private constructor(private val context: Context) {
         var market: WebSocket?=null,var latest: Quote?=null,var marketAt: Long=0,
         var liveCandle: Candle?=null,var status: String="Отключено",var audited:EntryDecision?=null,
         var failures:Int=0,var connectedAt:Long=0,var warmup:Future<*>?=null,var warmupToken:AtomicBoolean?=null,
-        var markAt:Long=0,var quotes:Long=0,var reconnects:Long=0)
+        var markAt:Long=0,var quotes:Long=0,var reconnects:Long=0,
+        var bookAt:Long=0,var bookStarted:Long=0,var marketStarted:Long=0,
+        var bookFailures:Int=0,var marketFailures:Int=0,var bookStatus:String="Отключено",var marketStatus:String="Отключено",
+        var lastError:String="",var clockDelta:Long?=null)
     var markets=assets.associateWith { name -> MarketState(Engine(account,realistic=true).apply { selectSymbol(name) }) }
         private set
     private val handler=Handler(Looper.getMainLooper())
     private val warmups=Executors.newFixedThreadPool(3)
     private val client=OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS)
-        .readTimeout(15,TimeUnit.SECONDS).pingInterval(30,TimeUnit.SECONDS).build()
-    private val restClient=client.newBuilder().callTimeout(20,TimeUnit.SECONDS).build()
+        .readTimeout(0,TimeUnit.SECONDS).pingInterval(30,TimeUnit.SECONDS).build()
+    private val restClient=client.newBuilder().readTimeout(15,TimeUnit.SECONDS).callTimeout(20,TimeUnit.SECONDS).build()
     var running=false
         private set
     var autoEntries=false
@@ -111,18 +114,29 @@ class TradingRuntime private constructor(private val context: Context) {
         autoEntries=enabled && running && storageReady && storageError==null
         markets.values.forEach { it.engine.enabled=autoEntries }
     }
+    fun connectionStatus(name:String):String {
+        val m=markets.getValue(name)
+        val now=System.currentTimeMillis()
+        fun age(t:Long)=if(t>0) ((now-t).coerceAtLeast(0)/1000).toString()+" с" else "—"
+        return "Bid/Ask: "+m.bookStatus+" · возраст "+age(m.bookAt)+
+            "\nСвечи: "+m.marketStatus+" · возраст "+age(m.marketAt)+
+            "\nMark: "+age(m.markAt)+
+            (m.clockDelta?.let { "\nРазница времени E/телефон: "+it+" мс" } ?: "")+
+            (if(m.lastError.isNotEmpty()) "\nПоследний сбой: "+m.lastError else "")
+    }
     private val watchdog=object:Runnable {
         override fun run() {
             if(!running) return
             val now=System.currentTimeMillis()
             markets.forEach { (name,m) ->
-                val bookStale=m.book!=null && now-(m.latest?.time ?: m.connectedAt)>10_000
-                val marketStale=m.market!=null && (now-m.marketAt>15_000 || now-m.markAt>12_000)
-                val missingBar=m.market!=null && now-m.marketAt in 0..15_000 && now-m.connectedAt>15_000 &&
-                    (!m.engine.m1.ready || !m.engine.m5.ready || (m.engine.m1.lastTime+120_000L < now-5_000L) || (m.engine.m5.lastTime+600_000L < now-5_000L))
-                if(bookStale || marketStale || missingBar) retry(name,m.generation,if(missingBar) "Пропуск свечи" else "Нет свежих данных")
-                else if(m.connectedAt>0 && now-m.connectedAt>30_000 && m.market!=null && m.latest?.let { now-it.time in 0..3000 }==true &&
-                    now-m.markAt in 0..5000 && m.engine.m1.ready && m.engine.m5.ready) m.failures=0
+                if(m.book!=null && now-maxOf(m.bookAt,m.bookStarted)>25_000)
+                    retryBook(name,m.generation,m.book,"Bid/Ask: нет сообщений")
+                if(m.market!=null && now-m.marketStarted>20_000) {
+                    val stale=now-maxOf(m.marketAt,m.marketStarted)>20_000 || now-maxOf(m.markAt,m.marketStarted)>20_000
+                    val gap=!m.engine.m1.ready || !m.engine.m5.ready ||
+                        m.engine.m1.lastTime+120_000L<now-5_000L || m.engine.m5.lastTime+600_000L<now-5_000L
+                    if(stale || gap) retryMarket(name,m.generation,m.market,if(stale) "Market: нет свечей/Mark" else "Market: разрыв истории")
+                }
             }
             handler.postDelayed(this,1000)
         }
@@ -130,7 +144,12 @@ class TradingRuntime private constructor(private val context: Context) {
     fun start() {
         if(running || !storageReady) return
         running=true
-        assets.forEach { connect(it) }
+        assets.forEachIndexed { i,name ->
+            val m=markets.getValue(name); val g=++m.generation
+            handler.postDelayed({ if(running && m.generation==g) {
+                connectBook(name,g); connectMarket(name,g)
+            } },i*250L)
+        }
         handler.post(watchdog)
     }
     fun stop() {
@@ -140,37 +159,62 @@ class TradingRuntime private constructor(private val context: Context) {
         markets.values.forEach { m ->
             m.generation++
             cancelFeed(m)
-            m.failures=0
+            m.bookFailures=0; m.marketFailures=0
             m.engine.invalidate(); m.status="Остановлено"
+            m.bookStatus="Остановлено"; m.marketStatus="Остановлено"
         }
     }
     private fun cancelFeed(m:MarketState) {
         m.warmupToken?.set(true); m.warmup?.cancel(true)
         m.warmup=null; m.warmupToken=null
-        m.book?.cancel(); m.market?.cancel(); m.book=null; m.market=null
-        m.latest=null; m.liveCandle=null; m.marketAt=0; m.markAt=0; m.connectedAt=0
+        val book=m.book; val market=m.market
+        m.book=null; m.market=null
+        book?.cancel(); market?.cancel()
+        m.latest=null; m.liveCandle=null; m.marketAt=0; m.markAt=0
+        m.bookAt=0; m.bookStarted=0; m.marketStarted=0
     }
-    private fun retry(name:String,g:Int,why:String) {
+    private fun retryBook(name:String,g:Int,source:WebSocket?,why:String) {
         val m=markets.getValue(name)
-        if(!running || m.generation!=g) return
-        m.generation++
-        cancelFeed(m)
-        m.engine.invalidate()
-        val delay=RuntimePolicy.reconnectDelay(m.failures,m.engine.position!=null)
-        m.failures=(m.failures+1).coerceAtMost(10)
-        m.reconnects++
-        m.status=why+" · повтор через "+delay/1000+" с"
-        val next=m.generation
-        handler.postDelayed({ if(running && m.generation==next) connect(name) },delay)
+        if(!running || m.generation!=g || source==null || m.book!==source) return
+        m.book=null; source.cancel(); m.latest=null; m.bookAt=0
+        val delay=RuntimePolicy.reconnectDelay(m.bookFailures,m.engine.position!=null)
+        m.bookFailures=(m.bookFailures+1).coerceAtMost(10)
+        m.reconnects++; m.lastError=why; m.bookStatus="Повтор через "+delay/1000+" с"
+        handler.postDelayed({ if(running && m.generation==g && m.book==null) connectBook(name,g) },delay)
     }
-    private fun connect(name:String) {
+    private fun retryMarket(name:String,g:Int,source:WebSocket?,why:String) {
         val m=markets.getValue(name)
-        val g=++m.generation
+        if(!running || m.generation!=g || (source!=null && m.market!==source)) return
+        val old=m.market
+        m.market=null; old?.cancel()
+        m.warmupToken?.set(true); m.warmup?.cancel(true); m.warmup=null; m.warmupToken=null
+        m.marketAt=0; m.markAt=0; m.liveCandle=null
+        val delay=RuntimePolicy.reconnectDelay(m.marketFailures,m.engine.position!=null)
+        m.marketFailures=(m.marketFailures+1).coerceAtMost(10)
+        m.reconnects++; m.lastError=why; m.marketStatus="Повтор через "+delay/1000+" с"
+        handler.postDelayed({ if(running && m.generation==g && m.market==null && m.warmup==null) connectMarket(name,g) },delay)
+    }
+    fun reconnectNow() {
+        if(!running) return
+        markets.forEach { (name,m) ->
+            val g=++m.generation
+            cancelFeed(m); m.bookFailures=0; m.marketFailures=0
+            // Preserve closed candles for display; new entries require fresh streams.
+            connectBook(name,g); connectMarket(name,g)
+        }
+    }
+    private fun connectBook(name:String,g:Int) {
+        val m=markets.getValue(name)
+        if(!running || m.generation!=g || m.book!=null) return
         val stream=name.lowercase(Locale.ROOT)
-        m.status="Загрузка истории"
-        m.connectedAt=System.currentTimeMillis()
-        // Quotes can manage restored positions while candle history warms up.
+        m.bookStarted=System.currentTimeMillis(); m.bookStatus="Подключение"
         m.book=socket(name,g,true,"wss://fstream.binance.com/public/ws/$stream@bookTicker")
+    }
+    private fun connectMarket(name:String,g:Int) {
+        val m=markets.getValue(name)
+        if(!running || m.generation!=g || m.market!=null || m.warmup!=null) return
+        val stream=name.lowercase(Locale.ROOT)
+        m.marketStatus="Загрузка истории REST"
         val token=AtomicBoolean(false)
         m.warmupToken=token
         m.warmup=warmups.submit {
@@ -179,7 +223,7 @@ class TradingRuntime private constructor(private val context: Context) {
                     check(!token.get() && !Thread.currentThread().isInterrupted)
                     val url="https://fapi.binance.com/fapi/v1/klines?symbol="+name+"&interval="+interval+"&limit=250"
                     restClient.newCall(Request.Builder().url(url).build()).execute().use { res ->
-                        check(res.isSuccessful) { "HTTP "+res.code }
+                        check(res.isSuccessful) { "HTTP "+res.code+" "+(res.body?.string()?.take(180) ?: "") }
                         val arr=JSONArray(res.body!!.string())
                         val now=System.currentTimeMillis()
                         (0 until arr.length()).map { arr.getJSONArray(it) }.filter { it.getLong(6)<now }
@@ -191,12 +235,12 @@ class TradingRuntime private constructor(private val context: Context) {
                     m.warmup=null; m.warmupToken=null
                     m.engine.invalidate()
                     rows.forEach { (interval,bars) -> bars.forEach { m.engine.candle(interval,it,false) } }
-                    m.status="Ожидание потоков"
-                    m.marketAt=System.currentTimeMillis(); m.markAt=m.marketAt
+                    m.marketStatus="Ожидание WebSocket"
+                    m.marketStarted=System.currentTimeMillis()
                     m.market=socket(name,g,false,"wss://fstream.binance.com/market/stream?streams=$stream@kline_1m/$stream@kline_5m/$stream@markPrice@1s")
                 }
             } catch(e:Exception) {
-                if(!token.get()) handler.post { retry(name,g,"REST: "+(e.message ?: "ошибка")) }
+                if(!token.get()) handler.post { if(!token.get()) retryMarket(name,g,null,"REST: "+(e.message ?: "ошибка")) }
             }
         }
     }
@@ -226,18 +270,29 @@ class TradingRuntime private constructor(private val context: Context) {
     }
     private fun socket(name: String,g: Int,book: Boolean,url: String): WebSocket =
         client.newWebSocket(Request.Builder().url(url).build(),object: WebSocketListener() {
+            override fun onOpen(webSocket:WebSocket,response:Response) {
+                handler.post {
+                    val m=markets.getValue(name)
+                    if(running && m.generation==g && (if(book) m.book===webSocket else m.market===webSocket)) {
+                        if(book) m.bookStatus="WS открыт" else m.marketStatus="WS открыт"
+                    }
+                }
+            }
             override fun onMessage(webSocket: WebSocket,text: String) {
                 try {
                     val raw=JSONObject(text)
                     val obj=raw.optJSONObject("data") ?: raw
-                    if(obj.getString("s")!=name) return
+                    if(obj.optString("s")!=name) return
                     val received=System.currentTimeMillis()
                     if(book) {
                         val q=Quote(obj.getDouble("b"),obj.getDouble("a"),obj.optLong("E",received))
                         handler.post {
                             val m=markets.getValue(name)
-                            if(running && m.generation==g && q.valid && received-q.time in 0..3000 &&
-                                q.time >= (m.latest?.time ?: 0L)) {
+                            if(!running || m.generation!=g || m.book!==webSocket || !q.valid) return@post
+                            m.bookAt=received; m.clockDelta=received-q.time
+                            if(received-q.time !in 0..3000) { m.bookStatus="Время котировки не совпадает"; return@post }
+                            if(q.time >= (m.latest?.time ?: 0L)) {
+                                m.bookStatus="LIVE"; m.bookFailures=0
                                 m.latest=q
                                 m.quotes++
                                 if(storageReady && (m.engine.position!=null || received-m.marketAt in 0..5000)) {
@@ -257,11 +312,11 @@ class TradingRuntime private constructor(private val context: Context) {
                         val tick=MarkTick(obj.getDouble("p"),obj.getDouble("r"),obj.getLong("T"),obj.getLong("E"))
                         handler.post {
                             val m=markets.getValue(name)
-                            if(running && m.generation==g && tick.valid) {
+                            if(running && m.generation==g && m.market===webSocket && tick.valid) {
                                 try {
                                     val now=System.currentTimeMillis()
                                     m.engine.markTick(tick,now)
-                                    if(now-tick.time in 0..5000) m.markAt=now
+                                    if(now-tick.time in 0..5000) { m.markAt=now; if(m.marketAt>0) { m.marketStatus="LIVE"; m.marketFailures=0 } }
                                     val q=m.latest
                                     if(q!=null && now-q.time in 0..3000 && m.engine.position!=null &&
                                         m.engine.mark?.let { now-it.time in 0..5000 && m.engine.position?.liquidated(it.price)==true }==true)
@@ -279,20 +334,27 @@ class TradingRuntime private constructor(private val context: Context) {
                         val closed=k.getBoolean("x")
                         handler.post {
                             val m=markets.getValue(name)
-                            if(running && m.generation==g && candle.valid) {
+                            if(running && m.generation==g && m.market===webSocket && candle.valid) {
                                 m.marketAt=received
+                                if(m.markAt>0) m.marketStatus="LIVE"
                                 if(closed) m.engine.candle(interval,candle,true)
                                 if(interval=="1m") m.liveCandle=if(closed) null else candle
                             }
                         }
                     }
-                } catch(e:Exception) { handler.post { retry(name,g,"Ошибка данных") } }
+                } catch(e:Exception) { handler.post {
+                    val why="Разбор "+(if(book) "Bid/Ask" else "Market")+": "+(e.message ?: e.javaClass.simpleName)
+                    if(book) retryBook(name,g,webSocket,why) else retryMarket(name,g,webSocket,why)
+                } }
             }
             override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?) {
-                handler.post { retry(name,g,"WebSocket: "+(t.message ?: "ошибка")) }
+                handler.post {
+                    val why=(if(book) "Public" else "Market")+" WS "+(response?.code?.toString() ?: "")+": "+(t.message ?: "ошибка")
+                    if(book) retryBook(name,g,webSocket,why) else retryMarket(name,g,webSocket,why)
+                }
             }
             override fun onClosed(webSocket:WebSocket,code:Int,reason:String) {
-                handler.post { retry(name,g,"Поток закрыт") }
+                handler.post { if(book) retryBook(name,g,webSocket,"Public закрыт "+code+" "+reason) else retryMarket(name,g,webSocket,"Market закрыт "+code+" "+reason) }
             }
         })
 }
