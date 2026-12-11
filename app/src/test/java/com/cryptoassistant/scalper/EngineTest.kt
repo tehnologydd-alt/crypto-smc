@@ -73,20 +73,20 @@ class EngineTest {
         val now=36_000_000L
         for(e in listOf(btc,eth)) {
             e.enabled=true
-            for(i in 1..120) e.candle("1m",Candle(now-(121-i)*60_000L,100.0+i,1.0),i==120)
-            for(i in 1..120) e.candle("5m",Candle(now-(121-i)*300_000L,100.0+i,1.0),false)
+            for(i in 1..120) e.candle("1m",qualityBar(now-(121-i)*60_000L,i,Side.LONG),i==120)
+            for(i in 1..120) e.candle("5m",qualityBar(now-(121-i)*300_000L,i,Side.LONG),false)
         }
-        btc.quote(Quote(220.0,220.01,now),now)
-        eth.quote(Quote(220.0,220.01,now),now)
+        btc.quote(Quote(104.8,104.81,now),now)
+        eth.quote(Quote(104.8,104.81,now),now)
         assertNotNull(btc.position)
         assertNull(eth.position)
         assertEquals(10.0,a.reserved,1e-10)
         btc.enabled=false
-        btc.quote(Quote(222.0,222.01,now+1),now+1)
+        btc.quote(Quote(106.0,106.01,now+1),now+1)
         assertNull(btc.position)
         assertEquals(0.0,a.reserved,1e-10)
         assertEquals(1,eth.history.size)
-        eth.quote(Quote(220.0,220.01,now+2),now+2)
+        eth.quote(Quote(104.8,104.81,now+2),now+2)
         assertNotNull(eth.position)
     }
     private class MemoryLedger(var snapshot: LedgerSnapshot): LedgerStore {
@@ -203,6 +203,49 @@ class EngineTest {
         assertEquals(EventKind.SL,EventRules.close("SL",0.0))
         assertEquals(EventKind.SL,EventRules.close("SL",-0.01))
         assertEquals(EventKind.TP,EventRules.close("TP",0.1))
+    }
+    private fun qualityBar(time:Long,i:Int,side:Side,volume:Double=1.0):Candle {
+        val close=100.0+side.sign*i*0.04
+        val open=close-side.sign*0.04
+        val wick=if(i==120) 0.025 else 0.04
+        return Candle(time,close,volume,open,maxOf(close,open)+wick,minOf(close,open)-wick)
+    }
+    private fun qualityEngine(side:Side,other:Side=side,lastVolume:Double=1.0):Engine {
+        val now=36_000_000L
+        return Engine().apply {
+            enabled=true
+            for(i in 1..120) candle("1m",qualityBar(now-(121-i)*60_000L,i,side,if(i==120) lastVolume else 1.0),i==120)
+            for(i in 1..120) candle("5m",qualityBar(now-(121-i)*300_000L,i,other),false)
+        }
+    }
+    @Test fun qualityAcceptsAlignedDirectionalCandlesForBothSides() {
+        for(side in Side.entries) {
+            val e=qualityEngine(side)
+            assertEquals(SignalReason.READY,e.assessment().reason)
+            assertEquals(side,e.signal())
+            val now=36_000_000L
+            val close=100.0+side.sign*120*0.04
+            e.quote(Quote(close-0.005,close+0.005,now),now)
+            assertEquals(side,e.position?.side)
+            assertEquals(SignalReason.ENTERED,e.lastDecision?.reason)
+        }
+    }
+    @Test fun qualityRejectsOpposingM5AndLowVolume() {
+        assertEquals(SignalReason.M5_ALIGNMENT,qualityEngine(Side.LONG,Side.SHORT).assessment().reason)
+        assertEquals(SignalReason.VOLUME,qualityEngine(Side.LONG,lastVolume=0.1).assessment().reason)
+        assertEquals(SignalReason.WARMUP,Engine().assessment().reason)
+    }
+    @Test fun qualityRejectsDriftAndWideSpreadWithoutConsumingBar() {
+        val e=qualityEngine(Side.LONG)
+        val now=36_000_000L
+        e.quote(Quote(104.8,105.0,now),now)
+        assertEquals(SignalReason.SPREAD,e.lastDecision?.reason)
+        e.quote(Quote(105.1,105.11,now+1),now+1)
+        assertEquals(SignalReason.QUOTE_DRIFT,e.lastDecision?.reason)
+        assertNull(e.position)
+        e.quote(Quote(104.8,104.81,now+2),now+2)
+        assertNotNull(e.position)
+        assertEquals(SignalReason.ENTERED,e.lastDecision?.reason)
     }
     @Test fun staleQuoteCannotOpen() {
         val e=Engine()
