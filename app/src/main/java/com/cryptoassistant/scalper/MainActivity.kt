@@ -544,7 +544,7 @@ class MainActivity : Activity() {
         if(p.maintenanceRate==0.0) return "\nМодель исполнения: прежняя"
         return "\nРасчётная ликвидация: "+(p.liquidationPrice()?.let { fmt(it) } ?: "—")+
             "\nFunding (оценка): "+fmt(p.funding)+" USDT"+
-            (if(p.fundingIncomplete || (p.nextFunding>0 && p.nextFunding<=System.currentTimeMillis())) " · неполные данные" else "")+
+            (if(p.fundingIncomplete || (p.nextFunding>0 && p.nextFunding<=runtime.exchangeNow())) " · неполные данные" else "")+
             "\nПроскальзывание входа: "+fmt(p.entrySlippage)+" USDT"
     }
     private fun refreshSummary() {
@@ -561,7 +561,7 @@ class MainActivity : Activity() {
         summaryPlot=RuntimePolicy.chartSample(summaryEquity)
     }
     private fun render() {
-        val now=System.currentTimeMillis()
+        val now=runtime.exchangeNow()
         val q=latest; val p=engine.position
         val fresh=q!=null && now-q.time in 0..3000
         val ready=fresh && selected.historyReady && engine.m1.ready && engine.m5.ready && now-marketAt in 0..5000 && engine.mark?.let { now-it.time in 0..5000 }==true
