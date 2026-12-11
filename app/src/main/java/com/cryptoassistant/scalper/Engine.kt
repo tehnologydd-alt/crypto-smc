@@ -65,17 +65,28 @@ data class Averages(val fast: Double, val mid: Double, val slow: Double, val pre
 class Series(private val interval: Long) {
     private val bars = mutableListOf<Candle>()
     val lastTime get() = bars.lastOrNull()?.time ?: 0L
-    fun clear() = bars.clear()
+    private var closedChart:List<ChartPoint>?=null
+    private var cachedAverages:Averages?=null
+    private fun invalidateCache() { closedChart=null; cachedAverages=null }
+    fun clear() { bars.clear(); invalidateCache() }
+    val ready get()=bars.size>=100
     fun recent(limit:Int):List<Candle> = bars.takeLast(limit)
     fun chartPoints(live: Candle? = null, limit: Int = 60): List<ChartPoint> {
-        val all = bars.toMutableList()
-        if (live != null && live.valid && all.isNotEmpty() && live.time == lastTime + interval) all.add(live)
-        if (all.isEmpty()) return emptyList()
-        var f = all.first().close; var m = f; var sl = f
-        return all.map { c ->
-            f += 2.0/10*(c.close-f); m += 2.0/22*(c.close-m); sl += 2.0/51*(c.close-sl)
-            ChartPoint(c,f,m,sl)
-        }.takeLast(limit.coerceAtLeast(1))
+        if(bars.isEmpty()) return emptyList()
+        val closed=closedChart ?: run {
+            var f=bars.first().close; var m=f; var sl=f
+            bars.map { c ->
+                f+=2.0/10*(c.close-f); m+=2.0/22*(c.close-m); sl+=2.0/51*(c.close-sl)
+                ChartPoint(c,f,m,sl)
+            }.also { closedChart=it }
+        }
+        val n=limit.coerceAtLeast(1)
+        if(live!=null && live.valid && live.time==lastTime+interval) {
+            val last=closed.last()
+            return closed.takeLast(n-1)+ChartPoint(live,last.fast+2.0/10*(live.close-last.fast),
+                last.mid+2.0/22*(live.close-last.mid),last.slow+2.0/51*(live.close-last.slow))
+        }
+        return closed.takeLast(n)
     }
     fun add(c: Candle): Boolean {
         if (!c.valid) return false
@@ -83,16 +94,16 @@ class Series(private val interval: Long) {
         if (bars.isNotEmpty() && c.time != lastTime + interval) bars.clear()
         bars.add(c)
         if (bars.size > 300) bars.removeAt(0)
+        invalidateCache()
         return true
     }
-    private fun ema(period: Int, end: Int): Double {
-        val a = 2.0 / (period + 1)
-        var v = bars.first().close
-        for (i in 1 until end) v += a * (bars[i].close - v)
-        return v
+    fun averages():Averages? {
+        if(!ready) return null
+        return cachedAverages ?: chartPoints(limit=2).let { points ->
+            val last=points.last()
+            Averages(last.fast,last.mid,last.slow,points.first().mid).also { cachedAverages=it }
+        }
     }
-    fun averages(): Averages? = if (bars.size < 100) null else
-        Averages(ema(9,bars.size),ema(21,bars.size),ema(50,bars.size),ema(21,bars.size-1))
     fun direction(): Side? {
         val a = averages() ?: return null
         if (abs(a.fast-a.slow)/a.slow < 0.0003) return null
@@ -126,7 +137,8 @@ class VirtualAccount(initialBalance: Double = 100.0) {
     private val ledger = mutableListOf<Trade>()
     private val flows=mutableListOf<CashFlow>()
     val cashFlows: List<CashFlow> get()=flows
-    val netFunding: Double get()=flows.sumOf { it.amount }
+    var netFunding:Double=0.0
+        private set
     private var store: LedgerStore? = null
     private var restored: Map<String,SavedPosition> = emptyMap()
     private var bars: Map<String,Long> = emptyMap()
@@ -143,6 +155,7 @@ class VirtualAccount(initialBalance: Double = 100.0) {
         ledger.addAll(snapshot.trades)
         require(snapshot.cashFlows.all { it.amount.isFinite() && it.amount!=0.0 })
         flows.addAll(snapshot.cashFlows)
+        netFunding=flows.sumOf { it.amount }
         restored=snapshot.positions.associateBy { it.symbol }
         bars=snapshot.usedBars
         restored.forEach { (symbol,saved) -> reservations[symbol]=saved.position.settings.margin }
@@ -168,6 +181,7 @@ class VirtualAccount(initialBalance: Double = 100.0) {
         val flow=CashFlow(amount,time)
         store?.cashFlow(flow,next)
         flows.add(flow)
+        netFunding+=amount
         balance=next
         return true
     }
