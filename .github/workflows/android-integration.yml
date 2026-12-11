@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'app/src/androidTest/**'
+      - 'app/src/main/**'
+      - 'gradle.properties'
       - 'app/build.gradle.kts'
       - '.github/workflows/android-integration.yml'
 permissions:
