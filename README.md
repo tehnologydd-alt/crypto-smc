@@ -1,6 +1,6 @@
 # Crypto Assistant — MA Scalper
 
-Android/Kotlin, v0.7.0. Virtual simulation only; no private exchange endpoints or real orders.
+Android/Kotlin, v0.8.0. Virtual simulation only; no private exchange endpoints or real orders.
 
 - Selectable BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT and XRPUSDT USD-M: REST warmup of closed M1/M5 candles, separate current Binance public bookTicker and market kline WebSockets.
 - EMA 9/21/50, direction, slope, separation, volume and spread filters. One entry per fresh closed M1 bar; M5 confirmation.
@@ -36,3 +36,6 @@ A process-wide trading runtime is owned by a started Android foreground service.
 
 ## UI v0.7
 Five fixed bottom navigation destinations: Overview, Market, Trades, History, Settings. Dark navy cards, blue navigation, green/red PnL, real candle/EMA chart and per-symbol sparklines, realized balance chart, outcome donut, per-symbol results, paged closed-trade list. Charts do not fabricate data. Realized drawdown excludes intratrade equity. History shows TP, profitable SL, exactly zero SL and other/negative outcomes. UI uses the existing foreground runtime and SQLite unchanged. The previous chat mockups are visual targets; device screenshots and pixel-level verification have not yet been performed.
+
+## Virtual funding v0.8
+Overview includes deposit and withdrawal controls. Withdrawals cannot consume reserved margin. SQLite schema 2 adds a separate cash flow journal through a non-destructive schema 1 migration. Each cash movement and balance update are one transaction. Trading PnL, fees, win rate and profit factor exclude cash movements. The plotted trading-only realized capital removes all cash flows, including from the drawdown baseline; this is not mark-to-market account equity or a cash-flow-adjusted rate of return. History shows funding totals and ten latest funding operations. No real payments or reset of history. SQLite migration and UI need on-device verification; backup/export and restore remain pending.
