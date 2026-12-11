@@ -1,6 +1,6 @@
 # Crypto Assistant — MA Scalper
 
-Android/Kotlin, v0.4.0. Virtual simulation only; no private exchange endpoints or real orders.
+Android/Kotlin, v0.5.0. Virtual simulation only; no private exchange endpoints or real orders.
 
 - Selectable BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT and XRPUSDT USD-M: REST warmup of closed M1/M5 candles, separate current Binance public bookTicker and market kline WebSockets.
 - EMA 9/21/50, direction, slope, separation, volume and spread filters. One entry per fresh closed M1 bar; M5 confirmation.
@@ -15,15 +15,18 @@ JDK 17, Android SDK 35, Gradle 8.9. Run gradle :app:testDebugUnitTest :app:assem
 APK: app/build/outputs/apk/debug/app-debug.apk.
 
 ## Current limits
-Foreground activity only. In-memory session (no persistence yet), five simultaneous symbols, at most one position per symbol, settings and selected symbol saved locally, no depth fills, extra slippage, funding or liquidation model. Reconnect gaps can miss price excursions; a simulated stop does not guarantee its threshold. Device/runtime market connectivity and strategy performance require separate testing.
+Foreground activity only. Local SQLite account and position recovery, five simultaneous symbols, at most one position per symbol, settings and selected symbol saved locally, no depth fills, extra slippage, funding or liquidation model. Reconnect gaps can miss price excursions; a simulated stop does not guarantee its threshold. Device/runtime market connectivity and strategy performance require separate testing.
 
-Next: persistent ledger and position recovery, foreground service, charts and statistics, replay and integration tests.
+Next: foreground service, charts and statistics, replay and integration tests.
 
 ## Settings
-Margin, leverage 1–20, fee assumption, target, initial loss, activation, trailing distance and max spread are editable. Existing positions keep their opening settings. Asset selection changes only the displayed chart; all markets remain active. Closed trade records include the symbol; trades and account state are still session-only.
+Margin, leverage 1–20, fee assumption, target, initial loss, activation, trailing distance and max spread are editable. Existing positions keep their opening settings. Asset selection changes only the displayed chart; all markets remain active. Closed trade records include the symbol; trades and account state are stored in SQLite.
 
 ## Overview v0.3
 Native Android candlestick chart of exchange OHLC, current M1 candle, EMA 9/21/50, position entry/TP/SL and current executable quote (midpoint when flat). The live candle is a display-only input; strategy still uses closed bars. Dark account, market and position cards with progress toward the net target, recent trades and session statistics. No fabricated market data. Device layout and feed operation still need runtime testing.
 
 ## Multi-market v0.4
-Five independent market sessions share a single virtual account and chronological trade history. Each symbol has its own EMA series, quote, freshness checks, reconnection and trailing stop. Global toggle affects new entries only. Reserved margin is deducted from realized balance when calculating free margin; unrealized PnL, maintenance margin and liquidation are not modeled yet. At most five positions, one per symbol. Data and trades remain in memory; foreground only.
+Five independent market sessions share a single virtual account and chronological trade history. Each symbol has its own EMA series, quote, freshness checks, reconnection and trailing stop. Global toggle affects new entries only. Reserved margin is deducted from realized balance when calculating free margin; unrealized PnL, maintenance margin and liquidation are not modeled yet. At most five positions, one per symbol. Account, trades and open positions persist in SQLite; live market series remain in memory. Foreground only.
+
+## SQLite v0.5
+The database retains realized balance, complete closed trades (including timestamps), active positions with their original settings and trailing peak/stop, and consumed entry bars. Opening and closing use transactions; trail checkpoints are committed before updating memory. Reserved margin is reconstructed from persisted positions. On restore, existing positions are managed on fresh quotes, new entries require opt-in. Storage errors disable entries and are displayed. No destructive migration, no automatic history deletion. Older v0.4 sessions were memory-only and cannot be recovered. Synchronous database writes and loading full history need device performance testing; background execution, backups and on-device SQLite integration tests remain pending.
