@@ -43,6 +43,7 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("scalper-settings",MODE_PRIVATE) }
     private lateinit var root: LinearLayout
     private lateinit var headerStatus: TextView
+    private var eventDialog: AlertDialog?=null
     private lateinit var pageTitle: TextView
     private lateinit var scroll: ScrollView
     private lateinit var panel: LinearLayout
@@ -153,6 +154,13 @@ class MainActivity : Activity() {
         field(brand,"CRYPTO ASSISTANT",19,white,true)
         field(brand,"MA SCALPER  /  VIRTUAL",10,blue,true)
         headerStatus=field(header,"—",11,muted,true)
+        val bell=android.widget.ImageButton(this).apply {
+            setImageResource(R.drawable.ic_event_bell); setColorFilter(blue)
+            background=rounded(0xff233449.toInt(),12); contentDescription="Центр уведомлений"
+            setPadding(dp(10),dp(10),dp(10),dp(10))
+            setOnClickListener { showEvents() }
+        }
+        header.addView(bell,LinearLayout.LayoutParams(dp(42),dp(42)).apply { leftMargin=dp(8) })
         pageTitle=field(root,"Обзор",21,white,true).apply { setPadding(dp(16),dp(8),dp(16),dp(4)) }
         scroll=ScrollView(this).apply { isFillViewport=true; isVerticalScrollBarEnabled=false }
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
@@ -253,6 +261,24 @@ class MainActivity : Activity() {
         val config=card(); heading(config,"ПАРАМЕТРЫ НОВЫХ СДЕЛОК")
         configLabel=field(config,"",14)
         action(config,"Изменить параметры",true) { editSettings() }
+        val alerts=card(); heading(alerts,"ТОРГОВЫЕ УВЕДОМЛЕНИЯ")
+        field(alerts,"Журнал записывает события независимо от разрешения Android.",12,muted)
+        EventKind.entries.forEach { kind ->
+            alerts.addView(Switch(this).apply {
+                text=kind.label; textSize=14f; setTextColor(white)
+                isChecked=runtime.events.enabled(kind)
+                setPadding(0,dp(5),0,dp(5))
+                setOnCheckedChangeListener { _,checked -> runtime.events.setEnabled(kind,checked) }
+            })
+        }
+        field(alerts,"Трейлинг: уведомление при пересечении очередного шага 0,05 п.п. чистой прибыли.",11,muted)
+        action(alerts,"Центр уведомлений",true) { showEvents() }
+        action(alerts,"Системные настройки уведомлений") {
+            try {
+                startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,packageName))
+            } catch(e:Exception) { Toast.makeText(this,e.message ?: "Настройки недоступны",Toast.LENGTH_SHORT).show() }
+        }
         val storage=card(); heading(storage,"ЛОКАЛЬНОЕ ХРАНИЛИЩЕ")
         field(storage,"SQLite · баланс, позиции, история и SL",14,white,true)
         field(storage,"Восстановление при запуске. Новые входы включаются вручную.",12,muted)
@@ -261,7 +287,7 @@ class MainActivity : Activity() {
         action(storage,"Экспорт копии до восстановления") { chooseBackupDestination(true) }
         field(storage,"Импорт заменяет локальные записи только после подтверждения. Текущие позиции должны быть закрыты, мониторинг остановлен.",11,muted)
         val about=card(); heading(about,"О ПРОГРАММЕ")
-        field(about,"Crypto Assistant · v0.9.0",16,white,true)
+        field(about,"Crypto Assistant · v0.10.0",16,white,true)
         field(about,"Binance USDⓈ-M · EMA 9 / 21 / 50 · M1 + M5\nТолько виртуальная торговля",13,muted)
         val bar=row().apply { setBackgroundColor(surface); setPadding(dp(3),dp(5),dp(3),dp(5)) }
         root.addView(bar,LinearLayout.LayoutParams(-1,dp(64)))
@@ -274,6 +300,57 @@ class MainActivity : Activity() {
             item.setOnClickListener { navigate(i) }
         }
         navigate(savedInstanceState?.getInt("tab",0)?.coerceIn(0,4) ?: 0)
+        if(intent.action=="com.cryptoassistant.scalper.OPEN_EVENTS") showEvents()
+    }
+    override fun onNewIntent(intent:android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if(intent.action=="com.cryptoassistant.scalper.OPEN_EVENTS") showEvents()
+    }
+    private fun showEvents() {
+        if(isFinishing || isDestroyed) return
+        eventDialog?.dismiss()
+        val container=column().apply { setBackgroundColor(bg); setPadding(dp(12),dp(8),dp(12),dp(12)) }
+        val summary=field(container,"",12,muted)
+        val filters=Spinner(this)
+        val kinds=listOf("Все события")+EventKind.entries.map { it.label }
+        filters.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,kinds)
+        container.addView(filters)
+        val eventList=column()
+        container.addView(eventList)
+        var limit=50
+        fun fill() {
+            eventList.removeAllViews()
+            summary.text=(if(runtime.events.allowed()) "Уведомления Android разрешены" else "Системные уведомления отключены")+"\nЖурнал сохраняется локально."
+            runtime.events.journalError?.let { summary.text=summary.text.toString()+"\n"+it }
+            try {
+                val records=runtime.events.recent(limit)
+                val filter=EventKind.entries.getOrNull(filters.selectedItemPosition-1)
+                val shown=records.filter { filter==null || it.event.kind==filter }
+                if(shown.isEmpty()) field(eventList,"Нет событий",14,muted)
+                shown.forEach { record ->
+                    val e=record.event
+                    val box=card(eventList)
+                    val tint=when(e.kind) { EventKind.TP,EventKind.PROFIT_SL->green; EventKind.SL,EventKind.ERROR->red; else->blue }
+                    field(box,e.title,15,tint,true)
+                    field(box,e.body,13,white)
+                    field(box,java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss",Locale.getDefault()).format(java.util.Date(e.time)),11,muted)
+                }
+                if(records.size==limit && limit<10000) action(eventList,"Показать более ранние") { limit=(limit+50).coerceAtMost(10000); fill() }
+            } catch(e:Exception) { field(eventList,e.message ?: "Ошибка чтения журнала",13,red) }
+        }
+        filters.onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:View?,position:Int,id:Long) { fill() }
+            override fun onNothingSelected(parent:android.widget.AdapterView<*>?) {}
+        }
+        val view=ScrollView(this).apply { addView(container) }
+        eventDialog=AlertDialog.Builder(this).setTitle("Центр уведомлений").setView(view)
+            .setNeutralButton("Обновить",null).setPositiveButton("Закрыть",null).create()
+        eventDialog?.setOnShowListener {
+            eventDialog?.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener { fill() }
+            fill()
+        }
+        eventDialog?.show()
     }
     private fun navigate(index:Int) {
         tab=index; pageTitle.text=tabs[index]
