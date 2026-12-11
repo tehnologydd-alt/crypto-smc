@@ -19,6 +19,7 @@ class TradingService: Service() {
     private val prefs by lazy { getSharedPreferences("scalper-settings",MODE_PRIVATE) }
     private var lock: PowerManager.WakeLock?=null
     private var started=false
+    private var lastBody:String?=null
     private fun action(code:Int,value:String)=PendingIntent.getService(this,code,
         Intent(this,TradingService::class.java).setAction(value),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     private fun notification(body:String): Notification {
@@ -43,7 +44,7 @@ class TradingService: Service() {
             if(!started) return
             val body=runtime.storageError ?: "Активы: "+runtime.readyCount()+"/"+runtime.assets.size+
                 " · Позиции: "+runtime.activeCount+" · Входы: "+(if(runtime.autoEntries) "ВКЛ" else "ПАУЗА")
-            manager.notify(ID,notification(body))
+            if(body!=lastBody) { manager.notify(ID,notification(body)); lastBody=body }
             handler.postDelayed(this,5000)
         }
     }
@@ -53,6 +54,7 @@ class TradingService: Service() {
             if(Build.VERSION.SDK_INT>=34) startForeground(ID,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             else startForeground(ID,n)
             started=true
+            lastBody=null
         }
         when(intent?.action) {
             ACTION_PAUSE -> runtime.setEntries(false)
