@@ -1,6 +1,6 @@
 # Crypto Assistant — MA Scalper
 
-Android/Kotlin, v0.9.0. Virtual simulation only; no private exchange endpoints or real orders.
+Android/Kotlin, v0.10.0. Virtual simulation only; no private exchange endpoints or real orders.
 
 - Selectable BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT and XRPUSDT USD-M: REST warmup of closed M1/M5 candles, separate current Binance public bookTicker and market kline WebSockets.
 - EMA 9/21/50, direction, slope, separation, volume and spread filters. One entry per fresh closed M1 bar; M5 confirmation.
@@ -42,3 +42,6 @@ Overview includes deposit and withdrawal controls. Withdrawals cannot consume re
 
 ## Portable backup v0.9
 Settings offers Android document export/import of a versioned JSON snapshot (balance, trades, funding, open positions, original settings, trailing state, entry-bar checkpoints and current strategy settings). Import validates symbols, positions and accounting balance, previews counts and requires confirmation. Local monitoring must be stopped and current positions closed. A private atomic pre-restore copy is saved and can be exported separately. Schema 3 stores strategy settings in SQLite, and import replaces records/settings in one transaction. Restored positions resume monitoring with new entries disabled. Backup files are unencrypted; file size limited to 32 MiB. Market history caches, Android permissions and device-specific preferences are not included. Export/restore database work currently runs on the main event thread; large histories need performance tests. Device SAF and migration tests remain pending.
+
+## Trading notifications v0.10
+Persistent local event center, opened from the header bell or notification tap. Entry, TP, losing/zero SL, profitable SL, breakeven, trailing and storage-error channels have separate user switches. Trailing alerts are off by default; events are produced when a protected return crosses an additional 0.05 percentage-point bucket. Event journal is recorded regardless of alert switches or Android notification permission. Notifications derive from successful trading state transitions; journal is separate from the trade ledger, not transactionally linked, so a process crash between trade commit and event insertion can miss an event. The event journal and notification preferences are not yet in portable backups. Device notification behavior remains to be verified.
