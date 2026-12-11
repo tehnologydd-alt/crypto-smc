@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private lateinit var progressText: TextView
     private lateinit var progress: ProgressBar
     private lateinit var stats: TextView
+    private lateinit var recent: TextView
     private var liveCandle: Candle? = null
     private val green = Color.rgb(42,201,154)
     private val red = Color.rgb(247,103,119)
@@ -129,6 +130,9 @@ class MainActivity : Activity() {
         }
         positionCard.addView(progress,LinearLayout.LayoutParams(-1,dp(12)))
         progressText=field(positionCard,"",12,muted)
+        val journal=card()
+        field(journal,"ПОСЛЕДНИЕ СДЕЛКИ",12,muted)
+        recent=field(journal,"",13)
         val config=card()
         field(config,"ПАРАМЕТРЫ НОВЫХ СДЕЛОК",12,muted)
         configLabel=field(config,"",13,muted)
@@ -222,6 +226,7 @@ class MainActivity : Activity() {
         configLabel.text = "EMA 9 / 21 / 50 · M1 + M5\nЦель "+fmt(s.target*100)+"% · SL −"+fmt(s.initialLoss*100)+"%\nБезубыток "+fmt(s.activation*100)+"% · отступ "+fmt(s.trailGap*100)+"%\nМаржа "+fmt(s.margin)+" USDT · ×"+s.leverage+" · комиссия "+fmt(s.fee*100)+"%/сторона\nНастройки применяются к новым позициям. Сессия только на открытом экране."
         val closed=engine.history
         val wins=closed.count { it.net>0 }
+        recent.text=if(closed.isEmpty()) "Нет завершённых сделок" else closed.takeLast(5).asReversed().joinToString("\n") { it.symbol+" · "+it.side.name+" · "+it.reason+" · "+fmt(it.net)+" USDT" }
         accountValue.text=String.format(Locale.US,"%.2f USDT",engine.balance)
         stats.text="Сделки: "+closed.size+"  ·  Win: "+(if(closed.isEmpty()) "—" else String.format(Locale.US,"%.1f%%",100.0*wins/closed.size))+"\nЧистый итог: "+fmt(closed.sumOf { it.net })+" USDT  ·  Комиссии: "+fmt(closed.sumOf { it.fee })
         dashboard.text=buildString {
@@ -241,7 +246,7 @@ class MainActivity : Activity() {
             positionInfo.text="Чистый PnL: "+pnl+" USDT\nВход: "+fmt(p.entry)+"  ·  ×"+p.settings.leverage+"\nSL: "+fmt(p.stopPrice())+" ("+fmt(p.stopNet*100)+"%)\nTP: "+fmt(p.targetPrice())+"  ·  Маржа: "+fmt(p.settings.margin)+" USDT"
             progress.visibility=View.VISIBLE
             progress.progress=if(rate==null) 0 else ((rate/p.settings.target).coerceIn(0.0,1.0)*1000).toInt()
-            progressText.text=if(rate==null) "Нет свежей цены" else "Цель "+fmt(p.settings.target*100)+"%  ·  "+(if(p.stopNet>=0) "Прибыль под защитой SL" else "Начальная защита")
+            progressText.text=if(rate==null) "Нет свежей цены" else "Цель "+fmt(p.settings.target*100)+"%  ·  "+(if(p.stopNet>=0) "SL в безубытке или прибыли" else "Начальная защита")
         }
     }
     override fun onStart() {
