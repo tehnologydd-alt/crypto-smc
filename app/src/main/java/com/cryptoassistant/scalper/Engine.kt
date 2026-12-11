@@ -44,7 +44,7 @@ data class Position(val side: Side, val entry: Double, val quantity: Double,
         return null
     }
 }
-data class Trade(val side: Side, val entry: Double, val exit: Double, val net: Double, val fee: Double, val reason: String, val symbol: String = "BTCUSDT")
+data class Trade(val side: Side, val entry: Double, val exit: Double, val net: Double, val fee: Double, val reason: String, val symbol: String = "BTCUSDT", val openedAt: Long = 0, val closedAt: Long = 0)
 data class Averages(val fast: Double, val mid: Double, val slow: Double, val previousMid: Double)
 
 class Series(private val interval: Long) {
@@ -90,6 +90,15 @@ class Series(private val interval: Long) {
         bars.last().volume >= bars.takeLast(21).dropLast(1).map { it.volume }.average()
 }
 
+data class SavedPosition(val symbol: String, val position: Position, val usedBar: Long)
+data class LedgerSnapshot(val balance: Double, val trades: List<Trade>, val positions: List<SavedPosition>, val usedBars: Map<String,Long>)
+interface LedgerStore {
+    fun load(): LedgerSnapshot
+    fun open(saved: SavedPosition)
+    fun trail(saved: SavedPosition)
+    fun close(trade: Trade, balance: Double, usedBar: Long)
+}
+
 // All engines and the shared account are confined to one event thread.
 class VirtualAccount(initialBalance: Double = 100.0) {
     init { require(initialBalance.isFinite() && initialBalance >= 0) }
@@ -97,6 +106,35 @@ class VirtualAccount(initialBalance: Double = 100.0) {
         private set
     private val reservations = mutableMapOf<String,Double>()
     private val ledger = mutableListOf<Trade>()
+    private var store: LedgerStore? = null
+    private var restored: Map<String,SavedPosition> = emptyMap()
+    private var bars: Map<String,Long> = emptyMap()
+    fun attach(storage: LedgerStore, symbols: Set<String>) {
+        check(store == null && reservations.isEmpty() && ledger.isEmpty())
+        val snapshot=storage.load()
+        require(snapshot.balance.isFinite())
+        require(snapshot.positions.map { it.symbol }.distinct().size == snapshot.positions.size)
+        require(snapshot.positions.all { it.symbol in symbols && it.position.entry.isFinite() &&
+            it.position.entry>0 && it.position.quantity.isFinite() && it.position.quantity>0 &&
+            it.position.stopNet.isFinite() && it.position.stopNet >= -it.position.settings.initialLoss &&
+            it.position.stopNet < it.position.settings.target })
+        balance=snapshot.balance
+        ledger.addAll(snapshot.trades)
+        restored=snapshot.positions.associateBy { it.symbol }
+        bars=snapshot.usedBars
+        restored.forEach { (symbol,saved) -> reservations[symbol]=saved.position.settings.margin }
+        store=storage
+    }
+    fun restoredPosition(symbol: String): SavedPosition? = restored[symbol]
+    fun restoredBar(symbol: String): Long = bars[symbol] ?: 0L
+    fun openPosition(saved: SavedPosition): Boolean {
+        val margin=saved.position.settings.margin
+        if (!margin.isFinite() || margin<=0 || margin>available || saved.symbol in reservations) return false
+        store?.open(saved)
+        reservations[saved.symbol]=margin
+        return true
+    }
+    fun saveTrail(saved: SavedPosition) { store?.trail(saved) }
     val history: List<Trade> get() = ledger
     val reserved: Double get() = reservations.values.sum()
     val available: Double get() = (balance-reserved).coerceAtLeast(0.0)
@@ -105,8 +143,11 @@ class VirtualAccount(initialBalance: Double = 100.0) {
         reservations[symbol] = margin
         return true
     }
-    fun settle(trade: Trade) {
+    fun settle(trade: Trade, usedBar: Long = 0) {
         check(trade.symbol in reservations)
+        val next=balance+trade.net
+        check(next.isFinite())
+        store?.close(trade,next,usedBar)
         reservations.remove(trade.symbol)
         ledger.add(trade)
         balance += trade.net
@@ -134,6 +175,12 @@ class Engine(private val account: VirtualAccount = VirtualAccount()) {
     }
     private var usedBar = 0L
     private var candidate = 0L
+    fun restore() {
+        check(position==null)
+        val saved=account.restoredPosition(symbol)
+        position=saved?.position?.copy()
+        usedBar=max(account.restoredBar(symbol),saved?.usedBar ?: 0L)
+    }
     fun invalidate() { m1.clear(); m5.clear(); candidate = 0L }
     fun candle(interval: String, c: Candle, live: Boolean) {
         val series = if (interval == "1m") m1 else if (interval == "5m") m5 else return
@@ -148,22 +195,28 @@ class Engine(private val account: VirtualAccount = VirtualAccount()) {
         val p = position
         if (p != null) {
             val exit = q.exit(p.side)
-            val reason = p.update(exit)
+            val updated=p.copy()
+            val reason = updated.update(exit)
             if (reason != null) {
                 val net = p.net(exit)
-                account.settle(Trade(p.side,p.entry,exit,net,p.settings.fee*(p.entry+exit)*p.quantity,reason,symbol))
+                val closedBar=maxOf(usedBar,candidate,(now/60_000L)*60_000L-60_000L)
+                account.settle(Trade(p.side,p.entry,exit,net,p.settings.fee*(p.entry+exit)*p.quantity,reason,symbol,p.openedAt,now),closedBar)
                 position = null
-                usedBar = candidate
+                usedBar = closedBar
+            } else if(updated.stopNet!=p.stopNet || updated.peakNet!=p.peakNet) {
+                account.saveTrail(SavedPosition(symbol,updated,usedBar))
+                position=updated
             }
             return
         }
-        if (!enabled || candidate == 0L || candidate == usedBar || now-(candidate+60_000) !in 0..60_000) return
+        if (!enabled || candidate == 0L || candidate <= usedBar || now-(candidate+60_000) !in 0..60_000) return
         if (now-(m5.lastTime+300_000) !in 0..360_000) return
         if ((q.ask-q.bid)/q.ask > settings.maxSpread || account.available < settings.margin) return
         val side = signal() ?: return
         val entry = q.entry(side)
-        if (!account.reserve(symbol,settings.margin)) return
-        position = Position(side,entry,settings.margin*settings.leverage/entry,settings,now)
+        val next=Position(side,entry,settings.margin*settings.leverage/entry,settings,now)
+        if (!account.openPosition(SavedPosition(symbol,next,candidate))) return
+        position=next
         usedBar = candidate
     }
 }
