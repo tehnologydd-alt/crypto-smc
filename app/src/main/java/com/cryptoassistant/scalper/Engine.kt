@@ -3,7 +3,12 @@ package com.cryptoassistant.scalper
 import kotlin.math.*
 
 enum class Side(val sign: Int) { LONG(1), SHORT(-1) }
-data class Candle(val time: Long, val close: Double, val volume: Double)
+data class Candle(val time: Long, val close: Double, val volume: Double,
+    val open: Double = close, val high: Double = close, val low: Double = close) {
+    val valid get() = listOf(open,high,low,close,volume).all { it.isFinite() } &&
+        low > 0 && high >= max(open,close) && low <= min(open,close) && volume >= 0
+}
+data class ChartPoint(val candle: Candle, val fast: Double, val mid: Double, val slow: Double)
 data class Quote(val bid: Double, val ask: Double, val time: Long) {
     val valid get() = bid.isFinite() && ask.isFinite() && bid > 0 && ask >= bid
     fun entry(side: Side) = if (side == Side.LONG) ask else bid
@@ -46,8 +51,18 @@ class Series(private val interval: Long) {
     private val bars = mutableListOf<Candle>()
     val lastTime get() = bars.lastOrNull()?.time ?: 0L
     fun clear() = bars.clear()
+    fun chartPoints(live: Candle? = null, limit: Int = 60): List<ChartPoint> {
+        val all = bars.toMutableList()
+        if (live != null && live.valid && all.isNotEmpty() && live.time == lastTime + interval) all.add(live)
+        if (all.isEmpty()) return emptyList()
+        var f = all.first().close; var m = f; var sl = f
+        return all.map { c ->
+            f += 2.0/10*(c.close-f); m += 2.0/22*(c.close-m); sl += 2.0/51*(c.close-sl)
+            ChartPoint(c,f,m,sl)
+        }.takeLast(limit.coerceAtLeast(1))
+    }
     fun add(c: Candle): Boolean {
-        if (!c.close.isFinite() || c.close <= 0 || !c.volume.isFinite() || c.volume < 0) return false
+        if (!c.valid) return false
         if (bars.isNotEmpty() && c.time <= lastTime) return false
         if (bars.isNotEmpty() && c.time != lastTime + interval) bars.clear()
         bars.add(c)
