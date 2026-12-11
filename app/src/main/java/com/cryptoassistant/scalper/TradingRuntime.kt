@@ -33,7 +33,7 @@ class TradingRuntime private constructor(private val context: Context) {
         var warmup:Future<*>?=null,var warmupToken:AtomicBoolean?=null,var markAt:Long=0,
         var quotes:Long=0,var reconnects:Long=0,var bookAt:Long=0,var bookStatus:String="Отключено",
         var marketStatus:String="Отключено",var lastError:String="",var clockDelta:Long?=null,
-        var historyReady:Boolean=false,var warmupFailures:Int=0,var retryAt:Long=0,
+        var historyReady:Boolean=false,var warmupFailures:Int=0,var retryAt:Long=0,var queueDelay:Long=0,
         val pending:MutableMap<String,MutableList<Candle>> = mutableMapOf())
     private data class GroupState(var connection:BinanceSocket?=null,var generation:Long=0,
         var started:Long=0,var lastMessage:Long=0,var failures:Int=0,var retryAt:Long=0)
@@ -82,6 +82,20 @@ class TradingRuntime private constructor(private val context: Context) {
     var autoEntries=false
         private set
     private val prefs=context.getSharedPreferences("scalper-settings",Context.MODE_PRIVATE)
+    var selectedAssets:Set<String> = prefs.getStringSet("tracked-assets",null)?.filter { it in assets }?.toSet()?.takeIf { it.isNotEmpty() }
+        ?: setOf(prefs.getString("symbol","BTCUSDT")?.takeIf { it in assets } ?: "BTCUSDT")
+        private set
+    private var subscribed:List<String> = emptyList()
+    val monitoredAssets:List<String> get()=if(running) subscribed else effectiveAssets()
+    private fun effectiveAssets()=assets.filter { it in selectedAssets || markets.getValue(it).engine.position!=null }
+    fun setTrackedAssets(names:Set<String>) {
+        require(names.isNotEmpty() && names.all { it in assets })
+        if(names==selectedAssets) return
+        selectedAssets=names.toSet()
+        prefs.edit().putStringSet("tracked-assets",selectedAssets).apply()
+        setEntries(autoEntries)
+        if(running) reconnectNow()
+    }
     init {
         val settings=try {
             val o=JSONObject(prefs.getString("settings","{}") ?: "{}")
@@ -140,13 +154,14 @@ class TradingRuntime private constructor(private val context: Context) {
         }
     }
     val activeCount get()=markets.values.count { it.engine.position!=null }
-    fun readyCount(now:Long=exchangeNow())=markets.values.count { m ->
+    fun readyCount(now:Long=exchangeNow())=monitoredAssets.count { name ->
+        val m=markets.getValue(name)
         m.latest?.let { now-it.time in 0..3000 }==true && now-m.marketAt in 0..5000 &&
             m.historyReady && m.engine.m1.ready && m.engine.m5.ready && m.engine.mark?.let { now-it.time in 0..5000 }==true
     }
     fun setEntries(enabled:Boolean) {
         autoEntries=enabled && running && storageReady && storageError==null
-        markets.values.forEach { it.engine.enabled=autoEntries }
+        markets.forEach { (name,m) -> m.engine.enabled=autoEntries && name in selectedAssets }
     }
     fun connectionStatus(name:String):String {
         val m=markets.getValue(name)
@@ -156,7 +171,7 @@ class TradingRuntime private constructor(private val context: Context) {
             "\nСвечи: "+m.marketStatus+" · возраст "+age(m.marketAt)+
             "\nMark: "+age(m.markAt)+
             (m.clockDelta?.let { "\nЗадержка по времени Binance: "+it+" мс" } ?: "")+
-            "\nПоправка часов: "+exchangeOffset+" мс"+
+            "\nПоправка часов: "+exchangeOffset+" мс · очередь "+m.queueDelay+" мс"+
             (clockError?.let { " · время: "+it } ?: "")+
             (if(m.lastError.isNotEmpty()) "\nПоследний сбой: "+m.lastError else "")
     }
@@ -171,7 +186,9 @@ class TradingRuntime private constructor(private val context: Context) {
                 else if(g.connection!=null && local-maxOf(g.started,g.lastMessage)>25_000)
                     failGroup(kind,g.generation,"Нет сообщений WebSocket")
             }
+            if(subscribed!=effectiveAssets()) reconnectNow()
             markets.forEach { (name,m) ->
+                if(name !in subscribed) return@forEach
                 if(m.warmup==null && !m.historyReady && local>=m.retryAt) warmup(name,m)
                 if(m.historyReady && m.warmup==null && m.marketAt>0 &&
                     (!m.engine.m1.ready || !m.engine.m5.ready ||
@@ -189,14 +206,15 @@ class TradingRuntime private constructor(private val context: Context) {
     fun start() {
         if(running || !storageReady) return
         running=true
+        subscribed=effectiveAssets()
         clockGeneration++; clockSyncAt=0; syncClock()
         groups.values.forEach { it.retryAt=0; it.failures=0 }
-        markets.forEach { (name,m) -> m.generation++; m.historyReady=false; m.retryAt=0; warmup(name,m) }
+        markets.forEach { (name,m) -> m.generation++; m.historyReady=false; m.retryAt=0; if(name in subscribed) warmup(name,m) else { m.bookStatus="Не отслеживается"; m.marketStatus="Не отслеживается" } }
         FeedGroup.entries.forEach { connectGroup(it) }
         handler.post(watchdog)
     }
     fun stop() {
-        setEntries(false); running=false; clockGeneration++; clockSyncing=false
+        setEntries(false); running=false; subscribed=emptyList(); clockGeneration++; clockSyncing=false
         handler.removeCallbacksAndMessages(null)
         groups.values.forEach { g -> g.generation++; g.connection?.stop(); g.connection=null; g.retryAt=0 }
         markets.values.forEach { m ->
@@ -215,21 +233,30 @@ class TradingRuntime private constructor(private val context: Context) {
         if(!running || state.connection!=null) return
         val gen=++state.generation
         state.started=System.currentTimeMillis(); state.lastMessage=0
-        markets.values.forEach { if(kind==FeedGroup.BOOK) it.bookStatus="Подключение" else it.marketStatus="Подключение" }
-        val connection=BinanceSocket(BinanceStreams.url(assets,kind),
+        subscribed.forEach { name -> val m=markets.getValue(name); if(kind==FeedGroup.BOOK) m.bookStatus="Подключение" else m.marketStatus="Подключение" }
+        val connection=BinanceSocket(BinanceStreams.url(subscribed,kind),
             opened={ handler.post {
-                if(running && state.generation==gen) markets.values.forEach {
-                    if(kind==FeedGroup.BOOK) it.bookStatus="WS открыт" else it.marketStatus="WS открыт"
+                if(running && state.generation==gen) subscribed.forEach { name ->
+                    val m=markets.getValue(name)
+                    if(kind==FeedGroup.BOOK) m.bookStatus="WS открыт" else m.marketStatus="WS открыт"
                 }
             } },
-            message={ raw -> handler.post {
-                if(running && state.generation==gen) {
-                    try { receive(kind,raw,state) } catch(e:Exception) {
-                        val error="Разбор "+kind.name+": "+(e.message ?: e.javaClass.simpleName)
-                        markets.values.forEach { it.lastError=error }
+            message={ raw ->
+                val arrival=android.os.SystemClock.elapsedRealtime()
+                try {
+                    val obj=BinanceStreams.payload(raw)
+                    if(obj!=null) handler.post {
+                        if(running && state.generation==gen) {
+                            try { receive(kind,obj,state,arrival) } catch(e:Exception) {
+                                val error="Разбор "+kind.name+": "+(e.message ?: e.javaClass.simpleName)
+                                subscribed.forEach { markets.getValue(it).lastError=error }
+                            }
+                        }
                     }
-                }
-            } },
+                } catch(e:Exception) { handler.post {
+                    if(running && state.generation==gen) subscribed.forEach { markets.getValue(it).lastError="JSON: "+e.message }
+                } }
+            },
             failed={ why -> handler.post { failGroup(kind,gen,why) } })
         state.connection=connection; connection.start()
     }
@@ -240,7 +267,8 @@ class TradingRuntime private constructor(private val context: Context) {
         val delay=RuntimePolicy.reconnectDelay(state.failures,activeCount>0).coerceAtMost(15_000L)
         state.failures=(state.failures+1).coerceAtMost(10)
         state.retryAt=System.currentTimeMillis()+delay
-        markets.values.forEach { m ->
+        subscribed.forEach { name ->
+            val m=markets.getValue(name)
             m.reconnects++; m.lastError=kind.name+": "+why
             if(kind==FeedGroup.BOOK) { m.latest=null; m.bookAt=0; m.bookStatus="Повтор через "+delay/1000+" с" }
             else {
@@ -252,15 +280,21 @@ class TradingRuntime private constructor(private val context: Context) {
     }
     fun reconnectNow() {
         if(!running) return
+        val next=effectiveAssets()
         FeedGroup.entries.forEach { kind ->
             val g=groups.getValue(kind)
             if(g.connection!=null) failGroup(kind,g.generation,"Ручное переподключение")
-            g.retryAt=0; g.failures=0; connectGroup(kind)
+            g.retryAt=0; g.failures=0
         }
-        markets.forEach { (name,m) -> cancelWarmup(m); m.historyReady=false; m.retryAt=0; warmup(name,m) }
+        subscribed=next
+        markets.forEach { (name,m) ->
+            cancelWarmup(m); m.historyReady=false; m.retryAt=0; m.latest=null; m.bookAt=0; m.marketAt=0; m.markAt=0; m.engine.clearMark()
+            if(name in subscribed) warmup(name,m) else { m.bookStatus="Не отслеживается"; m.marketStatus="Не отслеживается" }
+        }
+        FeedGroup.entries.forEach { connectGroup(it) }
     }
     private fun warmup(name:String,m:MarketState) {
-        if(!running || m.warmup!=null) return
+        if(!running || name !in subscribed || m.warmup!=null) return
         val gen=m.generation
         val token=AtomicBoolean(false)
         m.warmupToken=token
@@ -302,18 +336,20 @@ class TradingRuntime private constructor(private val context: Context) {
             }
         }
     }
-    private fun receive(kind:FeedGroup,raw:String,state:GroupState) {
-        val obj=BinanceStreams.payload(raw) ?: return
+    private fun receive(kind:FeedGroup,obj:JSONObject,state:GroupState,arrival:Long) {
         val name=obj.optString("s")
+        if(name !in subscribed) return
         val m=markets[name] ?: return
         val local=System.currentTimeMillis()
         val now=exchangeNow()
-        state.lastMessage=local
+        val queueAge=(android.os.SystemClock.elapsedRealtime()-arrival).coerceAtLeast(0)
+        m.queueDelay=queueAge
+        state.lastMessage=local-queueAge
         if(local-state.started>30_000) state.failures=0
         if(kind==FeedGroup.BOOK) {
             val q=Quote(obj.getDouble("b"),obj.getDouble("a"),obj.optLong("E",0L))
             if(!q.valid || q.time<=0) return
-            m.bookAt=now; m.clockDelta=now-q.time
+            m.bookAt=now-queueAge; m.clockDelta=now-q.time
             if(now-q.time !in 0..3000) { m.bookStatus="Время котировки не совпадает"; return }
             if(q.time<(m.latest?.time ?: 0L)) return
             m.latest=q; m.quotes++; m.bookStatus="LIVE"
@@ -331,7 +367,7 @@ class TradingRuntime private constructor(private val context: Context) {
             val candle=Candle(k.getLong("t"),k.getDouble("c"),k.getDouble("v"),k.getDouble("o"),k.getDouble("h"),k.getDouble("l"))
             val interval=k.getString("i")
             if(!candle.valid || interval !in listOf("1m","5m")) return
-            m.marketAt=now; m.marketStatus="LIVE"
+            m.marketAt=now-queueAge; m.marketStatus="LIVE"
             val closed=k.getBoolean("x")
             if(closed) {
                 if(m.warmup!=null) {
