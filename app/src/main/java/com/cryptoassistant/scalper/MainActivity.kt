@@ -53,6 +53,10 @@ class MainActivity : Activity() {
     private lateinit var chart: MarketChart
     private lateinit var accountValue: TextView
     private lateinit var accountDelta: TextView
+    private lateinit var depositButton: Button
+    private lateinit var withdrawButton: Button
+    private lateinit var fundingSummary: TextView
+    private lateinit var fundingHistory: TextView
     private lateinit var overviewEquity: SparkChart
     private lateinit var historyEquity: SparkChart
     private lateinit var metrics: List<TextView>
@@ -160,9 +164,15 @@ class MainActivity : Activity() {
         accountDelta=field(accountCard,"—",14,green,true)
         overviewEquity=SparkChart(this)
         accountCard.addView(overviewEquity,LinearLayout.LayoutParams(-1,dp(88)))
+        field(accountCard,"Кривая торговли без пополнений и снятий",10,muted)
         metrics=metricRow(accountCard,listOf("Сделки","Успешные","Win rate"))
         line(accountCard)
         stats=field(accountCard,"",12,muted)
+        val funds=row(); accountCard.addView(funds)
+        depositButton=action(funds,"Пополнить",true) { editFunds(true) }
+        withdrawButton=action(funds,"Снять") { editFunds(false) }
+        depositButton.layoutParams=LinearLayout.LayoutParams(0,dp(44),1f).apply { rightMargin=dp(4); topMargin=dp(8) }
+        withdrawButton.layoutParams=LinearLayout.LayoutParams(0,dp(44),1f).apply { leftMargin=dp(4); topMargin=dp(8) }
         val controls=card()
         heading(controls,"ТОРГОВОЕ ЯДРО")
         toggle=action(controls,"Включить виртуальные входы",true) { runtime.setEntries(!runtime.autoEntries); render() }
@@ -224,7 +234,7 @@ class MainActivity : Activity() {
         val summary=card(); heading(summary,"РЕАЛИЗОВАННЫЙ КАПИТАЛ")
         historyStats=metricRow(summary,listOf("Чистый PnL","Profit Factor","Просадка"))
         historyEquity=SparkChart(this); summary.addView(historyEquity,LinearLayout.LayoutParams(-1,dp(118)))
-        field(summary,"График закрытых сделок · без нереализованного PnL",10,muted)
+        field(summary,"Торговый капитал без пополнений, снятий и открытого PnL",10,muted)
         val result=card(); heading(result,"РЕЗУЛЬТАТЫ СДЕЛОК")
         val resultRow=row(); result.addView(resultRow)
         outcome=OutcomeChart(this); resultRow.addView(outcome,LinearLayout.LayoutParams(dp(124),dp(124)))
@@ -232,6 +242,9 @@ class MainActivity : Activity() {
         outcomeLabels=field(legend,"Нет данных",12,white)
         val perAsset=card(); heading(perAsset,"СТАТИСТИКА ПО АКТИВАМ")
         assetStats=column(); perAsset.addView(assetStats)
+        val funding=card(); heading(funding,"ДВИЖЕНИЕ СРЕДСТВ")
+        fundingSummary=field(funding,"",13,white,true)
+        fundingHistory=field(funding,"",12,muted)
         val journal=card(); heading(journal,"ЖУРНАЛ СДЕЛОК")
         historyList=column(); journal.addView(historyList)
         allHistoryButton=action(journal,"Показать ещё") { historyLimit+=30; renderedHistorySize=-1; render() }
@@ -244,7 +257,7 @@ class MainActivity : Activity() {
         field(storage,"SQLite · баланс, позиции, история и SL",14,white,true)
         field(storage,"Восстановление при запуске. Новые входы включаются вручную.",12,muted)
         val about=card(); heading(about,"О ПРОГРАММЕ")
-        field(about,"Crypto Assistant · v0.7.0",16,white,true)
+        field(about,"Crypto Assistant · v0.8.0",16,white,true)
         field(about,"Binance USDⓈ-M · EMA 9 / 21 / 50 · M1 + M5\nТолько виртуальная торговля",13,muted)
         val bar=row().apply { setBackgroundColor(surface); setPadding(dp(3),dp(5),dp(3),dp(5)) }
         root.addView(bar,LinearLayout.LayoutParams(-1,dp(64)))
@@ -286,6 +299,39 @@ class MainActivity : Activity() {
             .setSingleChoiceItems(assets.toTypedArray(),assets.indexOf(symbol)) { dialog,index ->
                 showAsset(assets[index]); dialog.dismiss()
             }.setNegativeButton("Отмена",null).show()
+    }
+    private fun editFunds(deposit:Boolean) {
+        if(!storageReady || storageError!=null) return
+        val form=column().apply { setPadding(dp(20),dp(12),dp(20),dp(8)) }
+        field(form,if(deposit) "Виртуальное пополнение. История сделок не меняется." else "Свободная маржа: "+money(account.available)+" USDT",13,muted)
+        val amount=EditText(this).apply {
+            inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            hint="Сумма USDT"; form.addView(this)
+        }
+        val dialog=AlertDialog.Builder(this).setTitle(if(deposit) "Пополнить счёт" else "Снять средства")
+            .setView(form).setNegativeButton("Отмена",null).setPositiveButton("Подтвердить",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value=amount.text.toString().replace(',','.').toDoubleOrNull()
+                if(value==null || !value.isFinite() || value<0.01 || value>1_000_000_000) {
+                    amount.error="Введите сумму от 0.01 до 1 млрд USDT"
+                    return@setOnClickListener
+                }
+                try {
+                    if(!account.adjustFunds(if(deposit) value else -value,System.currentTimeMillis())) {
+                        amount.error="Недостаточно свободных средств"
+                        return@setOnClickListener
+                    }
+                    render(); dialog.dismiss()
+                } catch(e:Exception) {
+                    runtime.setEntries(false)
+                    serviceError="Ошибка сохранения операции: "+(e.message ?: e.javaClass.simpleName)
+                    Toast.makeText(this,"Операция не подтверждена",Toast.LENGTH_LONG).show()
+                    dialog.dismiss(); render()
+                }
+            }
+        }
+        dialog.show()
     }
     private fun editSettings() {
         val s = engine.settings
@@ -341,12 +387,23 @@ class MainActivity : Activity() {
         headerStatus.text=if(storageError!=null || serviceError!=null) "ОШИБКА" else if(runtime.running) "● "+dataReady+"/5" else "● OFF"
         headerStatus.setTextColor(if(storageError!=null || serviceError!=null) red else if(runtime.running && dataReady==assets.size) green else muted)
         accountValue.text=if(storageReady) money(account.balance)+" USDT" else "—"
-        accountDelta.text=if(storageReady) signed(total)+" USDT" else "—"
+        accountDelta.text=if(storageReady) "Торговый итог "+signed(total)+" USDT" else "—"
         accountDelta.setTextColor(if(total>=0) green else red)
         metrics[0].text=closed.size.toString()
         metrics[1].text=wins.toString(); metrics[1].setTextColor(green)
         metrics[2].text=if(closed.isEmpty()) "—" else String.format(Locale.US,"%.1f%%",wins*100.0/closed.size)
-        val equity=if(storageReady) listOf(account.balance-total)+closed.runningFold(account.balance-total) { v,t -> v+t.net }.drop(1) else emptyList()
+        val baseCapital=account.balance-total-account.netFunding
+        val equity=if(storageReady) closed.runningFold(baseCapital) { v,t -> v+t.net } else emptyList()
+        depositButton.isEnabled=storageReady && storageError==null
+        withdrawButton.isEnabled=storageReady && storageError==null && account.available>=0.01
+        if(tab==3) {
+            val flows=account.cashFlows
+            fundingSummary.text="Пополнено "+money(flows.filter { it.amount>0 }.sumOf { it.amount })+" USDT\nСнято "+money(-flows.filter { it.amount<0 }.sumOf { it.amount })+" USDT"
+            fundingHistory.text=if(flows.isEmpty()) "Операций нет" else flows.takeLast(10).asReversed().joinToString("\n") {
+                val date=java.text.SimpleDateFormat("dd.MM HH:mm",Locale.getDefault()).format(java.util.Date(it.time))
+                date+"  ·  "+signed(it.amount)+" USDT"
+            }
+        }
         overviewEquity.update(equity,if(total>=0) green else red)
         stats.text="Позиции "+count+"/"+assets.size+"   ·   Резерв "+money(account.reserved)+" USDT\nСвободно "+money(account.available)+" USDT   ·   Комиссии "+money(closed.sumOf { it.fee })
         toggle.isEnabled=runtime.running && storageReady && storageError==null
