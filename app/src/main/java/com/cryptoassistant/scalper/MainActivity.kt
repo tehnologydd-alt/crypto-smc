@@ -22,6 +22,9 @@ import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
     private val account = VirtualAccount()
+    private val ledger by lazy { SqlLedger(applicationContext) }
+    private var storageReady=false
+    private var storageError: String?=null
     private val assets = listOf("BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT")
     private val markets = assets.associateWith { name -> MarketState(Engine(account).apply { selectSymbol(name) }) }
     private val engine get() = markets.getValue(symbol).engine
@@ -90,6 +93,13 @@ class MainActivity : Activity() {
         symbol = prefs.getString("symbol","BTCUSDT").takeIf { it in assets } ?: "BTCUSDT"
         val initial = loadSettings()
         markets.values.forEach { it.engine.settings = initial }
+        try {
+            account.attach(ledger,assets.toSet())
+            markets.values.forEach { it.engine.restore() }
+            storageReady=true
+        } catch(e: Exception) {
+            storageError="Ошибка восстановления SQLite: "+(e.message ?: e.javaClass.simpleName)
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.rgb(13,20,33)
         window.navigationBarColor = Color.rgb(13,20,33)
@@ -118,6 +128,7 @@ class MainActivity : Activity() {
         toggle = Button(this).apply {
             text = "Включить виртуальные входы"
             setOnClickListener {
+                if (!storageReady || storageError!=null) return@setOnClickListener
                 autoEntries = !autoEntries
                 markets.values.forEach { it.engine.enabled = autoEntries }
                 text = if (autoEntries) "Отключить новые входы" else "Включить виртуальные входы"
@@ -231,7 +242,7 @@ class MainActivity : Activity() {
         val pnl = if (p!=null && q!=null && fresh) fmt(p.net(q.exit(p.side))) else "—"
         assetButton.isEnabled = true
         val s = engine.settings
-        configLabel.text = "EMA 9 / 21 / 50 · M1 + M5\nЦель "+fmt(s.target*100)+"% · SL −"+fmt(s.initialLoss*100)+"%\nБезубыток "+fmt(s.activation*100)+"% · отступ "+fmt(s.trailGap*100)+"%\nМаржа "+fmt(s.margin)+" USDT · ×"+s.leverage+" · комиссия "+fmt(s.fee*100)+"%/сторона\nНастройки применяются к новым позициям. Сессия только на открытом экране."
+        configLabel.text = "EMA 9 / 21 / 50 · M1 + M5\nЦель "+fmt(s.target*100)+"% · SL −"+fmt(s.initialLoss*100)+"%\nБезубыток "+fmt(s.activation*100)+"% · отступ "+fmt(s.trailGap*100)+"%\nМаржа "+fmt(s.margin)+" USDT · ×"+s.leverage+" · комиссия "+fmt(s.fee*100)+"%/сторона\nНастройки применяются к новым позициям. SQLite: баланс и сделки сохраняются. Сопровождение пока только на открытом экране."
         val closed=engine.history
         val wins=closed.count { it.net>0 }
         val now=System.currentTimeMillis()
@@ -249,9 +260,11 @@ class MainActivity : Activity() {
             }
         }
         recent.text=if(closed.isEmpty()) "Нет завершённых сделок" else closed.takeLast(5).asReversed().joinToString("\n") { it.symbol+" · "+it.side.name+" · "+it.reason+" · "+fmt(it.net)+" USDT" }
-        accountValue.text=String.format(Locale.US,"%.2f USDT",engine.balance)
+        accountValue.text=if(storageReady) String.format(Locale.US,"%.2f USDT",engine.balance) else "—"
+        toggle.isEnabled=storageReady && storageError==null
         stats.text="Сделки: "+closed.size+"  ·  Win: "+(if(closed.isEmpty()) "—" else String.format(Locale.US,"%.1f%%",100.0*wins/closed.size))+"\nЧистый итог: "+fmt(closed.sumOf { it.net })+" USDT  ·  Комиссии: "+fmt(closed.sumOf { it.fee })+"\nПозиции: "+active+" / "+assets.size+"  ·  Резерв: "+fmt(account.reserved)+"\nСвободная маржа: "+fmt(account.available)+" USDT"
         dashboard.text=buildString {
+            storageError?.let { appendLine(it+" · новые входы заблокированы") }
             appendLine(if (ready) "● Данные актуальны" else "○ "+status)
             appendLine("Bid / Ask: "+(if (fresh && q!=null) fmt(q.bid)+" / "+fmt(q.ask) else "—"))
             append("Сигнал: "+(if(ready) engine.signal()?.name ?: "НЕТ" else "ОЖИДАНИЕ"))
@@ -274,7 +287,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         running = true
-        assets.forEach { connect(it) }
+        if(storageReady) assets.forEach { connect(it) }
         handler.post(ticker)
     }
     override fun onStop() {
@@ -289,6 +302,10 @@ class MainActivity : Activity() {
         handler.removeCallbacksAndMessages(null)
         toggle.text = "Включить виртуальные входы"
         super.onStop()
+    }
+    override fun onDestroy() {
+        ledger.close()
+        super.onDestroy()
     }
     private fun retry(name: String,g: Int,why: String) {
         val m=markets.getValue(name)
@@ -345,7 +362,15 @@ class MainActivity : Activity() {
                             if(running && m.generation==g && q.valid && received-q.time in 0..3000 &&
                                 q.time >= (m.latest?.time ?: 0L)) {
                                 m.latest=q
-                                if(m.engine.position!=null || received-m.marketAt in 0..5000) m.engine.quote(q,System.currentTimeMillis())
+                                if(storageReady && (m.engine.position!=null || received-m.marketAt in 0..5000)) {
+                                    try { m.engine.quote(q,System.currentTimeMillis()) }
+                                    catch(e:Exception) {
+                                        storageError="Ошибка записи SQLite: "+(e.message ?: e.javaClass.simpleName)
+                                        autoEntries=false
+                                        markets.values.forEach { it.engine.enabled=false }
+                                        toggle.text="Входы заблокированы"
+                                    }
+                                }
                             }
                         }
                     } else {
