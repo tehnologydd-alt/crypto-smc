@@ -51,6 +51,9 @@ class MainActivity : Activity() {
     private val nav=mutableListOf<Triple<LinearLayout,NavIcon,TextView>>()
     private var tab=0
     private lateinit var dashboard: TextView
+    private lateinit var qualityDetails: TextView
+    private lateinit var auditDetails: TextView
+    private var auditKey=""
     private lateinit var chart: MarketChart
     private lateinit var accountValue: TextView
     private lateinit var accountDelta: TextView
@@ -226,6 +229,11 @@ class MainActivity : Activity() {
         assetButton=action(market,symbol+" · Binance USDⓈ-M") { selectAsset() }
         dashboard=field(market,"",12,muted)
         chart=MarketChart(this); market.addView(chart,LinearLayout.LayoutParams(-1,dp(300)))
+        val quality=card(); heading(quality,"КАЧЕСТВО СИГНАЛА · EMA-Q1")
+        qualityDetails=field(quality,"Ожидание данных",13,white)
+        val audits=card(); heading(audits,"ПРОВЕРЕННЫЕ СИГНАЛЫ · ВЫБРАННЫЙ АКТИВ")
+        auditDetails=field(audits,"Нет проверок",12,muted)
+        field(audits,"Одна запись на актив и минуту при включённых входах. Причина обновляется, если условия изменились до входа.",10,muted)
         // Positions
         panel=newPage()
         val positionEmpty=card()
@@ -287,7 +295,7 @@ class MainActivity : Activity() {
         action(storage,"Экспорт копии до восстановления") { chooseBackupDestination(true) }
         field(storage,"Импорт заменяет локальные записи только после подтверждения. Текущие позиции должны быть закрыты, мониторинг остановлен.",11,muted)
         val about=card(); heading(about,"О ПРОГРАММЕ")
-        field(about,"Crypto Assistant · v0.10.0",16,white,true)
+        field(about,"Crypto Assistant · v0.11.0",16,white,true)
         field(about,"Binance USDⓈ-M · EMA 9 / 21 / 50 · M1 + M5\nТолько виртуальная торговля",13,muted)
         val bar=row().apply { setBackgroundColor(surface); setPadding(dp(3),dp(5),dp(3),dp(5)) }
         root.addView(bar,LinearLayout.LayoutParams(-1,dp(64)))
@@ -581,7 +589,36 @@ class MainActivity : Activity() {
             appendLine("Bid / Ask: "+(if(fresh && q!=null) fmt(q.bid)+" / "+fmt(q.ask) else "—"))
             append("Сигнал: "+(if(ready) engine.signal()?.name ?: "НЕТ" else "ОЖИДАНИЕ"))
         }
-        if(tab==1) chart.update(symbol,engine.m1.chartPoints(if(ready) liveCandle else null),q,p,fresh)
+        if(tab==1) {
+            chart.update(symbol,engine.m1.chartPoints(if(ready) liveCandle else null),q,p,fresh)
+            val assessment=engine.assessment()
+            val decision=engine.lastDecision?.takeIf { it.bar+60_000L==(now/60_000L)*60_000L }
+            qualityDetails.text=buildString {
+                appendLine(if(!ready) "Ожидание актуальных данных" else assessment.reason.label)
+                if(ready) {
+                    appendLine("Направление: "+(assessment.side?.name ?: "—"))
+                    appendLine("Объём: "+fmt(assessment.volumeRatio)+"× среднего")
+                    appendLine("Эффективность движения: "+money(assessment.efficiency*100)+"%")
+                    appendLine("Диапазон 5 свечей: "+fmt(assessment.rangeRate*100)+"%")
+                    appendLine("Расстояние до EMA 9: "+fmt(assessment.extension*100)+"%")
+                }
+                append(if(!runtime.autoEntries) "Входы отключены" else if(p!=null) "Сопровождение позиции" else decision?.reason?.label ?: "Ожидание проверки")
+            }
+            val audit=runtime.signalAudit
+            val key=symbol+":"+audit.revision+":"+audit.error
+            if(key!=auditKey) {
+                auditKey=key
+                auditDetails.text=try {
+                    val counts=audit.counts(symbol)
+                    val entered=counts[SignalReason.ENTERED] ?: 0
+                    val total=counts.values.sum()
+                    "Проверено: "+total+"  ·  Входов: "+entered+"  ·  Отклонено: "+(total-entered)+"\n"+
+                        counts.filterKeys { it!=SignalReason.ENTERED }.entries.sortedByDescending { it.value }
+                            .joinToString("\n") { it.key.label+": "+it.value }+
+                        (audit.error?.let { "\nОшибка журнала: "+it } ?: "")
+                } catch(e:Exception) { "Журнал недоступен: "+(e.message ?: e.javaClass.simpleName) }
+            }
+        }
         if(p==null) {
             positionValue.text="Нет позиции · "+symbol; positionValue.setTextColor(muted)
             positionInfo.text=if(runtime.autoEntries) "Поиск точки входа" else "Автоматические входы отключены"
