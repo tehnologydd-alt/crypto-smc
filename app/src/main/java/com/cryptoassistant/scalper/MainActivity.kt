@@ -37,125 +37,238 @@ class MainActivity : Activity() {
     private var visible=false
     private lateinit var serviceButton: Button
     private var serviceError: String?=null
-    private val marketRows = mutableMapOf<String,TextView>()
     private var symbol = "BTCUSDT"
     private lateinit var assetButton: Button
     private lateinit var configLabel: TextView
     private val prefs by lazy { getSharedPreferences("scalper-settings",MODE_PRIVATE) }
+    private lateinit var root: LinearLayout
+    private lateinit var headerStatus: TextView
+    private lateinit var pageTitle: TextView
+    private lateinit var scroll: ScrollView
     private lateinit var panel: LinearLayout
+    private val pages=mutableListOf<LinearLayout>()
+    private val nav=mutableListOf<Triple<LinearLayout,NavIcon,TextView>>()
+    private var tab=0
     private lateinit var dashboard: TextView
     private lateinit var chart: MarketChart
     private lateinit var accountValue: TextView
+    private lateinit var accountDelta: TextView
+    private lateinit var overviewEquity: SparkChart
+    private lateinit var historyEquity: SparkChart
+    private lateinit var metrics: List<TextView>
     private lateinit var positionValue: TextView
     private lateinit var positionInfo: TextView
     private lateinit var progressText: TextView
     private lateinit var progress: ProgressBar
     private lateinit var stats: TextView
     private lateinit var recent: TextView
-    private val green = Color.rgb(42,201,154)
-    private val red = Color.rgb(247,103,119)
-    private val blue = Color.rgb(96,165,250)
-    private val muted = Color.rgb(148,163,184)
-    private fun dp(v: Int) = (v*resources.displayMetrics.density+0.5f).toInt()
-    private fun rounded(color: Int, radius: Int=16) = GradientDrawable().apply {
+    private lateinit var historyStats: List<TextView>
+    private lateinit var emptyPositions: TextView
+    private lateinit var outcome: OutcomeChart
+    private lateinit var outcomeLabels: TextView
+    private lateinit var historyList: LinearLayout
+    private lateinit var allHistoryButton: Button
+    private lateinit var assetStats: LinearLayout
+    private var historyLimit=30
+    private var renderedHistorySize=-1
+    private val radarRows=mutableMapOf<String,Triple<TextView,TextView,SparkChart>>()
+    private val tradeRows=mutableMapOf<String,Pair<LinearLayout,TextView>>()
+    private val green=0xff2ac99a.toInt()
+    private val red=0xfff76777.toInt()
+    private val blue=0xff60a5fa.toInt()
+    private val muted=0xff94a3b8.toInt()
+    private val bg=0xff0d1421.toInt()
+    private val surface=0xff162232.toInt()
+    private val border=0xff253548.toInt()
+    private val white=0xffeaf0f9.toInt()
+    private val tabs=listOf("Обзор","Рынок","Сделки","История","Настройки")
+    private fun dp(v:Int)=(v*resources.displayMetrics.density+0.5f).toInt()
+    private fun rounded(color:Int,radius:Int=16,stroke:Int=0)=GradientDrawable().apply {
         setColor(color); cornerRadius=dp(radius).toFloat()
+        if(stroke!=0) setStroke(dp(1),stroke)
     }
-    private fun card(): LinearLayout = LinearLayout(this).apply {
-        orientation=LinearLayout.VERTICAL
-        background=rounded(Color.rgb(22,34,50))
+    private fun column()=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+    private fun row()=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+    private fun card(parent:LinearLayout=panel):LinearLayout=column().apply {
+        background=rounded(surface,16,border)
         setPadding(dp(14),dp(12),dp(14),dp(12))
-        panel.addView(this,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
+        parent.addView(this,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
     }
-    private fun field(parent: LinearLayout, value: String, size: Int, color: Int=Color.WHITE): TextView =
+    private fun field(parent:LinearLayout,value:String,size:Int,color:Int=white,bold:Boolean=false):TextView =
         TextView(this).apply {
             text=value; textSize=size.toFloat(); setTextColor(color)
+            if(bold) typeface=android.graphics.Typeface.create("sans-serif-medium",0)
             setPadding(0,dp(3),0,dp(3)); parent.addView(this)
         }
-    private lateinit var toggle: Button
-    private val ticker=object:Runnable {
-        override fun run() {
-            if(!visible) return
-            render()
-            handler.postDelayed(this,500)
+    private fun heading(parent:LinearLayout,value:String)=field(parent,value,11,muted,true).apply { letterSpacing=0.07f }
+    private fun action(parent:LinearLayout,label:String,accent:Boolean=false,click:()->Unit):Button =
+        Button(this).apply {
+            text=label; isAllCaps=false; textSize=13f; setTextColor(white)
+            background=rounded(if(accent) 0xff215da9.toInt() else 0xff233449.toInt(),12)
+            minHeight=dp(44); minimumHeight=dp(44); setPadding(dp(8),0,dp(8),0)
+            parent.addView(this,LinearLayout.LayoutParams(-1,dp(44)).apply { topMargin=dp(6) })
+            setOnClickListener { click() }
+        }
+    private fun newPage():LinearLayout=column().apply { setPadding(dp(14),dp(8),dp(14),dp(14)); pages.add(this) }
+    private fun metricRow(parent:LinearLayout,labels:List<String>):List<TextView> {
+        val r=row(); parent.addView(r,LinearLayout.LayoutParams(-1,-2))
+        return labels.map { label ->
+            val cell=column()
+            r.addView(cell,LinearLayout.LayoutParams(0,-2,1f))
+            field(cell,label,11,muted)
+            field(cell,"—",17,white,true)
         }
     }
-    override fun onCreate(savedInstanceState: Bundle?) {
+    private fun line(parent:LinearLayout) {
+        parent.addView(View(this).apply { setBackgroundColor(border) },LinearLayout.LayoutParams(-1,dp(1)).apply { topMargin=dp(6); bottomMargin=dp(6) })
+    }
+    private lateinit var toggle:Button
+    private val ticker=object:Runnable {
+        override fun run() { if(!visible) return; render(); handler.postDelayed(this,500) }
+    }
+    override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
-        symbol = prefs.getString("symbol","BTCUSDT").takeIf { it in assets } ?: "BTCUSDT"
-        window.statusBarColor = Color.rgb(13,20,33)
-        window.navigationBarColor = Color.rgb(13,20,33)
-        panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16),dp(12),dp(16),dp(20))
-            setBackgroundColor(Color.rgb(13,20,33))
-        }
-        val scroll = ScrollView(this).apply { fitsSystemWindows=true; isFillViewport=true; addView(panel) }
-        setContentView(scroll)
-        label("CRYPTO ASSISTANT",26)
-        label("MA SCALPER  /  VIRTUAL",12).setTextColor(blue)
-        val account=card()
-        field(account,"ВИРТУАЛЬНЫЙ БАЛАНС",12,muted)
-        accountValue=field(account,"—",30)
-        stats=field(account,"",13,muted)
-        assetButton = Button(this).apply {
-            text = symbol + " · Binance USDⓈ-M"
-            setOnClickListener { selectAsset() }
-        }
-        panel.addView(assetButton)
-        panel.addView(Button(this).apply {
-            text = "Настройки скальпера"
-            setOnClickListener { editSettings() }
-        })
-        toggle = Button(this).apply {
-            text = "Включить виртуальные входы"
-            setOnClickListener {
-                if (!storageReady || storageError!=null) return@setOnClickListener
-                runtime.setEntries(!runtime.autoEntries)
-                render()
+        symbol=prefs.getString("symbol","BTCUSDT").takeIf { it in assets } ?: "BTCUSDT"
+        window.statusBarColor=bg; window.navigationBarColor=bg
+        root=column().apply { setBackgroundColor(bg); fitsSystemWindows=true }
+        if(android.os.Build.VERSION.SDK_INT>=35) {
+            root.fitsSystemWindows=false
+            root.setOnApplyWindowInsetsListener { v,insets ->
+                val bars=insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+                v.setPadding(bars.left,bars.top,bars.right,bars.bottom)
+                insets
             }
         }
-        panel.addView(toggle)
-        serviceButton=Button(this).apply {
-            text="Запустить мониторинг"
-            setOnClickListener {
-                if(runtime.running) sendService(TradingService.ACTION_STOP) else sendService(TradingService.ACTION_START)
-            }
+        setContentView(root)
+        val header=row().apply { setPadding(dp(16),dp(8),dp(16),dp(6)) }
+        root.addView(header)
+        val mark=NavIcon(this,3).apply { tint=blue }
+        header.addView(mark,LinearLayout.LayoutParams(dp(30),dp(30)))
+        val brand=column()
+        header.addView(brand,LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(9) })
+        field(brand,"CRYPTO ASSISTANT",19,white,true)
+        field(brand,"MA SCALPER  /  VIRTUAL",10,blue,true)
+        headerStatus=field(header,"—",11,muted,true)
+        pageTitle=field(root,"Обзор",21,white,true).apply { setPadding(dp(16),dp(8),dp(16),dp(4)) }
+        scroll=ScrollView(this).apply { isFillViewport=true; isVerticalScrollBarEnabled=false }
+        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        // Overview
+        panel=newPage()
+        val accountCard=card()
+        heading(accountCard,"ВИРТУАЛЬНЫЙ БАЛАНС")
+        accountValue=field(accountCard,"—",32,white,true)
+        accountDelta=field(accountCard,"—",14,green,true)
+        overviewEquity=SparkChart(this)
+        accountCard.addView(overviewEquity,LinearLayout.LayoutParams(-1,dp(88)))
+        metrics=metricRow(accountCard,listOf("Сделки","Успешные","Win rate"))
+        line(accountCard)
+        stats=field(accountCard,"",12,muted)
+        val controls=card()
+        heading(controls,"ТОРГОВОЕ ЯДРО")
+        toggle=action(controls,"Включить виртуальные входы",true) { runtime.setEntries(!runtime.autoEntries); render() }
+        serviceButton=action(controls,"Запустить мониторинг") {
+            sendService(if(runtime.running) TradingService.ACTION_STOP else TradingService.ACTION_START)
         }
-        panel.addView(serviceButton)
-        val radar=card()
-        field(radar,"РАДАР · 5 АКТИВОВ",12,muted)
-        assets.forEach { name ->
-            marketRows[name]=field(radar,name,14).apply {
-                setPadding(0,dp(10),0,dp(10))
-                setOnClickListener { showAsset(name) }
-            }
-        }
-        val market=card()
-        dashboard=field(market,"",13,muted)
-        chart=MarketChart(this)
-        market.addView(chart,LinearLayout.LayoutParams(-1,dp(310)))
         val positionCard=card()
-        field(positionCard,"АКТИВНАЯ ПОЗИЦИЯ",12,muted)
-        positionValue=field(positionCard,"—",25)
-        positionInfo=field(positionCard,"",14)
+        heading(positionCard,"АКТИВНАЯ ПОЗИЦИЯ · ВЫБРАННЫЙ АКТИВ")
+        positionValue=field(positionCard,"—",24,white,true)
+        positionInfo=field(positionCard,"",13)
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
             max=1000; progressTintList=ColorStateList.valueOf(green)
-            progressBackgroundTintList=ColorStateList.valueOf(Color.rgb(50,65,82))
+            progressBackgroundTintList=ColorStateList.valueOf(0xff324152.toInt())
         }
-        positionCard.addView(progress,LinearLayout.LayoutParams(-1,dp(12)))
+        positionCard.addView(progress,LinearLayout.LayoutParams(-1,dp(8)).apply { topMargin=dp(8) })
         progressText=field(positionCard,"",12,muted)
-        val journal=card()
-        field(journal,"ПОСЛЕДНИЕ СДЕЛКИ",12,muted)
-        recent=field(journal,"",13)
-        val config=card()
-        field(config,"ПАРАМЕТРЫ НОВЫХ СДЕЛОК",12,muted)
-        configLabel=field(config,"",13,muted)
+        action(positionCard,"Все позиции") { navigate(2) }
+        val last=card()
+        heading(last,"ПОСЛЕДНИЕ СДЕЛКИ")
+        recent=field(last,"",12)
+        action(last,"Открыть историю") { navigate(3) }
+        // Market
+        panel=newPage()
+        val radar=card()
+        heading(radar,"РАДАР · 5 АКТИВОВ")
+        assets.forEachIndexed { index,name ->
+            if(index>0) line(radar)
+            val r=row(); radar.addView(r,LinearLayout.LayoutParams(-1,dp(58)))
+            val coin=field(r,name.take(1),17,blue,true).apply {
+                gravity=Gravity.CENTER; background=rounded(0xff263c56.toInt(),20)
+                layoutParams=LinearLayout.LayoutParams(dp(34),dp(34))
+            }
+            val labels=column()
+            r.addView(labels,LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(9) })
+            field(labels,name,14,white,true)
+            val signal=field(labels,"ОЖИДАНИЕ",10,muted,true)
+            val spark=SparkChart(this); r.addView(spark,LinearLayout.LayoutParams(dp(62),dp(31)))
+            val value=field(r,"—",12,muted,true).apply { gravity=Gravity.END; layoutParams=LinearLayout.LayoutParams(dp(78),-2) }
+            radarRows[name]=Triple(signal,value,spark)
+            r.setOnClickListener { showAsset(name) }
+        }
+        val market=card()
+        assetButton=action(market,symbol+" · Binance USDⓈ-M") { selectAsset() }
+        dashboard=field(market,"",12,muted)
+        chart=MarketChart(this); market.addView(chart,LinearLayout.LayoutParams(-1,dp(300)))
+        // Positions
+        panel=newPage()
+        val positionEmpty=card()
+        emptyPositions=field(positionEmpty,"Нет открытых позиций",14,muted)
+        assets.forEach { name ->
+            val box=card()
+            val title=field(box,name,17,white,true)
+            val detail=field(box,"Нет позиции",13,muted)
+            action(box,"График") { showAsset(name); navigate(1) }
+            tradeRows[name]=box to detail
+        }
+        // History
+        panel=newPage()
+        val summary=card(); heading(summary,"РЕАЛИЗОВАННЫЙ КАПИТАЛ")
+        historyStats=metricRow(summary,listOf("Чистый PnL","Profit Factor","Просадка"))
+        historyEquity=SparkChart(this); summary.addView(historyEquity,LinearLayout.LayoutParams(-1,dp(118)))
+        field(summary,"График закрытых сделок · без нереализованного PnL",10,muted)
+        val result=card(); heading(result,"РЕЗУЛЬТАТЫ СДЕЛОК")
+        val resultRow=row(); result.addView(resultRow)
+        outcome=OutcomeChart(this); resultRow.addView(outcome,LinearLayout.LayoutParams(dp(124),dp(124)))
+        val legend=column(); resultRow.addView(legend,LinearLayout.LayoutParams(0,-2,1f))
+        outcomeLabels=field(legend,"Нет данных",12,white)
+        val perAsset=card(); heading(perAsset,"СТАТИСТИКА ПО АКТИВАМ")
+        assetStats=column(); perAsset.addView(assetStats)
+        val journal=card(); heading(journal,"ЖУРНАЛ СДЕЛОК")
+        historyList=column(); journal.addView(historyList)
+        allHistoryButton=action(journal,"Показать ещё") { historyLimit+=30; renderedHistorySize=-1; render() }
+        // Settings
+        panel=newPage()
+        val config=card(); heading(config,"ПАРАМЕТРЫ НОВЫХ СДЕЛОК")
+        configLabel=field(config,"",14)
+        action(config,"Изменить параметры",true) { editSettings() }
+        val storage=card(); heading(storage,"ЛОКАЛЬНОЕ ХРАНИЛИЩЕ")
+        field(storage,"SQLite · баланс, позиции, история и SL",14,white,true)
+        field(storage,"Восстановление при запуске. Новые входы включаются вручную.",12,muted)
+        val about=card(); heading(about,"О ПРОГРАММЕ")
+        field(about,"Crypto Assistant · v0.7.0",16,white,true)
+        field(about,"Binance USDⓈ-M · EMA 9 / 21 / 50 · M1 + M5\nТолько виртуальная торговля",13,muted)
+        val bar=row().apply { setBackgroundColor(surface); setPadding(dp(3),dp(5),dp(3),dp(5)) }
+        root.addView(bar,LinearLayout.LayoutParams(-1,dp(64)))
+        tabs.forEachIndexed { i,name ->
+            val item=column().apply { gravity=Gravity.CENTER }
+            val icon=NavIcon(this,i); item.addView(icon,LinearLayout.LayoutParams(dp(25),dp(25)))
+            val text=field(item,name,10,muted,true).apply { gravity=Gravity.CENTER }
+            bar.addView(item,LinearLayout.LayoutParams(0,-1,1f))
+            nav.add(Triple(item,icon,text))
+            item.setOnClickListener { navigate(i) }
+        }
+        navigate(savedInstanceState?.getInt("tab",0)?.coerceIn(0,4) ?: 0)
+    }
+    private fun navigate(index:Int) {
+        tab=index; pageTitle.text=tabs[index]
+        scroll.removeAllViews(); scroll.addView(pages[index]); scroll.scrollTo(0,0)
+        nav.forEachIndexed { i,(item,icon,text) ->
+            icon.tint=if(i==index) blue else muted; text.setTextColor(icon.tint)
+            item.background=if(i==index) rounded(0xff20334a.toInt(),12) else null
+        }
         render()
     }
-    private fun label(value: String, size: Int): TextView = TextView(this).apply {
-        text = value; textSize = size.toFloat(); setTextColor(Color.rgb(225,235,250)); setPadding(0,12,0,12)
-        panel.addView(this)
-    }
+    override fun onSaveInstanceState(outState:Bundle) { outState.putInt("tab",tab); super.onSaveInstanceState(outState) }
+    override fun onBackPressed() { if(tab!=0) navigate(0) else super.onBackPressed() }
     private fun saveSettings(s: Settings) {
         val o = JSONObject().put("margin",s.margin).put("leverage",s.leverage)
             .put("fee",s.fee).put("target",s.target).put("initialLoss",s.initialLoss)
@@ -212,58 +325,115 @@ class MainActivity : Activity() {
         dialog.show()
     }
     private fun fmt(v: Double) = String.format(Locale.US,"%.4f",v)
+    private fun money(v:Double)=String.format(Locale.US,"%.2f",v)
+    private fun signed(v:Double)=String.format(Locale.US,"%+.2f",v)
     private fun render() {
-        val q = latest
-        val p = engine.position
-        val fresh = q != null && System.currentTimeMillis()-q.time in 0..3000
-        val ready = fresh && engine.m1.averages()!=null && engine.m5.averages()!=null && System.currentTimeMillis()-marketAt in 0..5000
-        val pnl = if (p!=null && q!=null && fresh) fmt(p.net(q.exit(p.side))) else "—"
-        assetButton.isEnabled = true
-        val s = engine.settings
-        configLabel.text = "EMA 9 / 21 / 50 · M1 + M5\nЦель "+fmt(s.target*100)+"% · SL −"+fmt(s.initialLoss*100)+"%\nБезубыток "+fmt(s.activation*100)+"% · отступ "+fmt(s.trailGap*100)+"%\nМаржа "+fmt(s.margin)+" USDT · ×"+s.leverage+" · комиссия "+fmt(s.fee*100)+"%/сторона\nНастройки применяются к новым позициям. SQLite: баланс и сделки сохраняются. Сопровождение в фоновом сервисе при включённом мониторинге."
+        val now=System.currentTimeMillis()
+        val q=latest; val p=engine.position
+        val fresh=q!=null && now-q.time in 0..3000
+        val ready=fresh && engine.m1.averages()!=null && engine.m5.averages()!=null && now-marketAt in 0..5000
         val closed=engine.history
         val wins=closed.count { it.net>0 }
-        val now=System.currentTimeMillis()
-        val active=markets.values.count { it.engine.position!=null }
+        val total=closed.sumOf { it.net }
+        val count=runtime.activeCount
+        (emptyPositions.parent as View).visibility=if(count==0) View.VISIBLE else View.GONE
+        val dataReady=runtime.readyCount(now)
+        headerStatus.text=if(storageError!=null || serviceError!=null) "ОШИБКА" else if(runtime.running) "● "+dataReady+"/5" else "● OFF"
+        headerStatus.setTextColor(if(storageError!=null || serviceError!=null) red else if(runtime.running && dataReady==assets.size) green else muted)
+        accountValue.text=if(storageReady) money(account.balance)+" USDT" else "—"
+        accountDelta.text=if(storageReady) signed(total)+" USDT" else "—"
+        accountDelta.setTextColor(if(total>=0) green else red)
+        metrics[0].text=closed.size.toString()
+        metrics[1].text=wins.toString(); metrics[1].setTextColor(green)
+        metrics[2].text=if(closed.isEmpty()) "—" else String.format(Locale.US,"%.1f%%",wins*100.0/closed.size)
+        val equity=if(storageReady) listOf(account.balance-total)+closed.runningFold(account.balance-total) { v,t -> v+t.net }.drop(1) else emptyList()
+        overviewEquity.update(equity,if(total>=0) green else red)
+        stats.text="Позиции "+count+"/"+assets.size+"   ·   Резерв "+money(account.reserved)+" USDT\nСвободно "+money(account.available)+" USDT   ·   Комиссии "+money(closed.sumOf { it.fee })
+        toggle.isEnabled=runtime.running && storageReady && storageError==null
+        toggle.text=if(runtime.autoEntries) "Пауза новых входов" else "Включить виртуальные входы"
+        serviceButton.text=if(runtime.running) "Остановить мониторинг" else "Запустить мониторинг"
+        recent.text=if(closed.isEmpty()) "Нет завершённых сделок" else closed.takeLast(5).asReversed().joinToString("\n") { it.symbol+"  ·  "+it.side.name+"  ·  "+it.reason+"  ·  "+signed(it.net)+" USDT" }
         markets.forEach { (name,m) ->
-            val mq=m.latest
-            val mp=m.engine.position
+            val mq=m.latest; val mp=m.engine.position
             val valid=mq!=null && now-mq.time in 0..3000
             val marketReady=valid && now-m.marketAt in 0..5000 && m.engine.m1.averages()!=null && m.engine.m5.averages()!=null
-            val direction=if(marketReady) m.engine.signal()?.name ?: "НЕТ СИГНАЛА" else "ОЖИДАНИЕ"
-            val pnlText=if(mp!=null && mq!=null && valid) fmt(mp.net(mq.exit(mp.side)))+" USDT" else "—"
-            marketRows.getValue(name).apply {
-                text=(if(name==symbol) "▸ " else "")+name+"  ·  "+(if(mp!=null) mp.side.name+"  "+pnlText else direction)
-                setTextColor(if(name==symbol) blue else if(mp!=null && mq!=null && valid) { if(mp.net(mq.exit(mp.side))>=0) green else red } else muted)
+            val rate=if(mp!=null && mq!=null && valid) mp.netRate(mq.exit(mp.side)) else null
+            val direction=if(mp!=null) mp.side.name else if(marketReady) m.engine.signal()?.name ?: "НЕТ СИГНАЛА" else "ОЖИДАНИЕ"
+            val (signal,value,spark)=radarRows.getValue(name)
+            signal.text=(if(name==symbol) "▸ " else "")+direction
+            signal.setTextColor(when(direction) { "LONG"->green; "SHORT"->red; else->muted })
+            value.text=if(rate!=null) String.format(Locale.US,"%+.2f%%",rate*100) else if(valid && mq!=null) fmt((mq.bid+mq.ask)/2) else "—"
+            value.setTextColor(if(rate!=null) { if(rate>=0) green else red } else muted)
+            if(tab==1) {
+                val prices=m.engine.m1.chartPoints(if(marketReady) m.liveCandle else null,30).map { it.candle.close }
+                spark.update(prices,if(!marketReady) muted else if(prices.size<2 || prices.last()>=prices.first()) green else red)
+            }
+            val (box,detail)=tradeRows.getValue(name)
+            box.visibility=if(mp!=null) View.VISIBLE else View.GONE
+            if(mp!=null) {
+                detail.text=mp.side.name+"   ·   "+(if(rate==null) "Нет свежей цены" else String.format(Locale.US,"%+.3f%%",rate*100))+"\nВход "+fmt(mp.entry)+"   ·   ×"+mp.settings.leverage+"\nSL "+fmt(mp.stopPrice())+" ("+fmt(mp.stopNet*100)+"%)\nTP "+fmt(mp.targetPrice())+"   ·   Маржа "+money(mp.settings.margin)+" USDT\nЧистый PnL "+(if(rate==null) "—" else signed(rate*mp.nominal)+" USDT")
+                detail.setTextColor(if(rate==null) muted else if(rate>=0) green else red)
             }
         }
-        recent.text=if(closed.isEmpty()) "Нет завершённых сделок" else closed.takeLast(5).asReversed().joinToString("\n") { it.symbol+" · "+it.side.name+" · "+it.reason+" · "+fmt(it.net)+" USDT" }
-        accountValue.text=if(storageReady) String.format(Locale.US,"%.2f USDT",engine.balance) else "—"
-        toggle.isEnabled=runtime.running && storageReady && storageError==null
-        toggle.text=if(runtime.autoEntries) "Отключить новые входы" else "Включить виртуальные входы"
-        serviceButton.text=if(runtime.running) "Остановить мониторинг" else "Запустить мониторинг"
-        stats.text="Сделки: "+closed.size+"  ·  Win: "+(if(closed.isEmpty()) "—" else String.format(Locale.US,"%.1f%%",100.0*wins/closed.size))+"\nЧистый итог: "+fmt(closed.sumOf { it.net })+" USDT  ·  Комиссии: "+fmt(closed.sumOf { it.fee })+"\nПозиции: "+active+" / "+assets.size+"  ·  Резерв: "+fmt(account.reserved)+"\nСвободная маржа: "+fmt(account.available)+" USDT"
         dashboard.text=buildString {
             storageError?.let { appendLine(it+" · новые входы заблокированы") }
             serviceError?.let { appendLine(it) }
-            appendLine(if(runtime.running) "Фоновый сервис: АКТИВЕН" else "Фоновый сервис: ОСТАНОВЛЕН")
-            appendLine(if (ready) "● Данные актуальны" else "○ "+status)
-            appendLine("Bid / Ask: "+(if (fresh && q!=null) fmt(q.bid)+" / "+fmt(q.ask) else "—"))
+            appendLine(if(ready) "● Данные актуальны" else "○ "+status)
+            appendLine("Bid / Ask: "+(if(fresh && q!=null) fmt(q.bid)+" / "+fmt(q.ask) else "—"))
             append("Сигнал: "+(if(ready) engine.signal()?.name ?: "НЕТ" else "ОЖИДАНИЕ"))
         }
-        chart.update(symbol,engine.m1.chartPoints(if(ready) liveCandle else null),q,p,fresh)
+        if(tab==1) chart.update(symbol,engine.m1.chartPoints(if(ready) liveCandle else null),q,p,fresh)
         if(p==null) {
-            positionValue.text="Нет позиции"; positionValue.setTextColor(muted)
-            positionInfo.text=if(engine.enabled) "Поиск точки входа" else "Автоматические входы отключены"
-            progress.progress=0; progress.visibility=View.GONE; progressText.text=""
+            positionValue.text="Нет позиции · "+symbol; positionValue.setTextColor(muted)
+            positionInfo.text=if(runtime.autoEntries) "Поиск точки входа" else "Автоматические входы отключены"
+            progress.visibility=View.GONE; progressText.text=""
         } else {
             val rate=if(q!=null && fresh) p.netRate(q.exit(p.side)) else null
-            positionValue.text=p.side.name+"  "+(if(rate==null) "—" else fmt(rate*100)+"%")
+            positionValue.text=p.side.name+"  "+symbol+"  "+(if(rate==null) "—" else String.format(Locale.US,"%+.2f%%",rate*100))
             positionValue.setTextColor(if(rate==null) muted else if(rate>=0) green else red)
-            positionInfo.text="Чистый PnL: "+pnl+" USDT\nВход: "+fmt(p.entry)+"  ·  ×"+p.settings.leverage+"\nSL: "+fmt(p.stopPrice())+" ("+fmt(p.stopNet*100)+"%)\nTP: "+fmt(p.targetPrice())+"  ·  Маржа: "+fmt(p.settings.margin)+" USDT"
+            positionInfo.text="Чистая прибыль: "+(if(rate==null) "—" else signed(rate*p.nominal)+" USDT")+"\nВход "+fmt(p.entry)+"   ·   ×"+p.settings.leverage+"\nSL "+fmt(p.stopPrice())+"   ·   TP "+fmt(p.targetPrice())
             progress.visibility=View.VISIBLE
             progress.progress=if(rate==null) 0 else ((rate/p.settings.target).coerceIn(0.0,1.0)*1000).toInt()
-            progressText.text=if(rate==null) "Нет свежей цены" else "Цель "+fmt(p.settings.target*100)+"%  ·  "+(if(p.stopNet>=0) "SL в безубытке или прибыли" else "Начальная защита")
+            progressText.text="SL "+fmt(p.stopNet*100)+"%    /    TP +"+fmt(p.settings.target*100)+"%"
+        }
+        val s=engine.settings
+        configLabel.text="EMA 9 / 21 / 50 · M1 + M5\nЦель +"+fmt(s.target*100)+"%   ·   SL −"+fmt(s.initialLoss*100)+"%\nБезубыток +"+fmt(s.activation*100)+"%\nДистанция трейлинга "+fmt(s.trailGap*100)+"%\nМаржа "+money(s.margin)+" USDT   ·   ×"+s.leverage+"\nКомиссия "+fmt(s.fee*100)+"%/сторона\nМакс. спред "+fmt(s.maxSpread*100)+"%"
+        if(tab==3 && renderedHistorySize!=closed.size) {
+            renderedHistorySize=closed.size
+            historyEquity.update(equity,if(total>=0) green else red)
+            val profit=closed.filter { it.net>0 }.sumOf { it.net }
+            val loss=-closed.filter { it.net<0 }.sumOf { it.net }
+            var peak=equity.firstOrNull() ?: 0.0; var dd=0.0
+            equity.forEach { v -> peak=maxOf(peak,v); if(peak>0) dd=maxOf(dd,(peak-v)/peak) }
+            historyStats[0].text=signed(total); historyStats[0].setTextColor(if(total>=0) green else red)
+            historyStats[1].text=if(loss>0) money(profit/loss) else if(profit>0) "∞" else "—"
+            historyStats[2].text=String.format(Locale.US,"%.2f%%",dd*100)
+            val tp=closed.count { it.reason=="TP" }
+            val trail=closed.count { it.reason=="SL" && it.net>0 }
+            val be=closed.count { it.reason=="SL" && it.net==0.0 }
+            val stop=closed.size-tp-trail-be
+            outcome.update(listOf(tp,trail,be,stop))
+            outcomeLabels.text="TP  "+tp+"\nПрибыльный SL  "+trail+"\nБезубыток  "+be+"\nУбыточный / прочие  "+stop
+            assetStats.removeAllViews()
+            assets.forEach { name ->
+                val trades=closed.filter { it.symbol==name }
+                val result=trades.sumOf { it.net }
+                val r=row(); assetStats.addView(r)
+                field(r,name,13,white,true).layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+                field(r,trades.size.toString()+" сдел.   "+signed(result)+" USDT",12,if(result>=0) green else red)
+                line(assetStats)
+            }
+            historyList.removeAllViews()
+            if(closed.isEmpty()) field(historyList,"Нет завершённых сделок",13,muted)
+            closed.asReversed().take(historyLimit).forEach { t ->
+                val r=row(); historyList.addView(r)
+                field(r,t.symbol+" · "+t.side.name,13,white,true).layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+                field(r,signed(t.net)+" USDT",13,if(t.net>=0) green else red,true)
+                val date=if(t.closedAt>0) java.text.SimpleDateFormat("dd.MM HH:mm",Locale.getDefault()).format(java.util.Date(t.closedAt)) else "—"
+                field(historyList,t.reason+" · "+date+" · Комиссия "+fmt(t.fee),11,muted)
+                line(historyList)
+            }
+            allHistoryButton.visibility=if(closed.size>historyLimit) View.VISIBLE else View.GONE
         }
     }
     private fun sendService(action:String) {
