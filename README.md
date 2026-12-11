@@ -1,13 +1,13 @@
 # Crypto Assistant — MA Scalper
 
-Android/Kotlin, v0.12.0. Virtual simulation only; no private exchange endpoints or real orders.
+Android/Kotlin, v1.0.0-rc1 (release candidate, not device-certified). Virtual simulation only; no private exchange endpoints or real orders.
 
 - Selectable BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT and XRPUSDT USD-M: REST warmup of closed M1/M5 candles, separate current Binance public bookTicker and market kline WebSockets.
 - EMA 9/21/50, direction, slope, separation, volume and spread filters. One entry per fresh closed M1 bar; M5 confirmation.
 - LONG enters at ask and exits at bid; SHORT vice versa. Both entry and exit fees computed using their actual simulated fill prices.
 - Initial net stop -0.25%, target +0.35%, activation +0.10%, trailing distance 0.10% of entry notional. Stop never retreats.
 - Default balance 100 USDT, margin 10, 5x, assumed fee 0.05% per side. Experimental defaults, not validated profitability.
-- New entries opt-in; stopping entries does not stop management while the screen remains active.
+- New entries opt-in; stopping entries does not stop management while the foreground monitoring service remains active.
 - Missing market data blocks new entries; reconnect loads history again. Positions are evaluated against fresh quotes, not fabricated stop fills.
 
 ## Build
@@ -15,9 +15,9 @@ JDK 17, Android SDK 35, Gradle 8.9. Run gradle :app:testDebugUnitTest :app:assem
 APK: app/build/outputs/apk/debug/app-debug.apk.
 
 ## Current limits
-Foreground service with user-visible notification. Local SQLite account and position recovery, five simultaneous symbols, at most one position per symbol, settings and selected symbol saved locally, no depth fills, extra slippage, funding or liquidation model. Reconnect gaps can miss price excursions; a simulated stop does not guarantee its threshold. Device/runtime market connectivity and strategy performance require separate testing.
+Foreground service with user-visible notification. Local SQLite account and position recovery, five simultaneous symbols, at most one position per symbol, settings and selected symbol saved locally, simulated slippage, estimated funding and isolated liquidation; no real order book fills. Reconnect gaps can miss price excursions; a simulated stop does not guarantee its threshold. Device/runtime market connectivity and strategy performance require separate testing.
 
-Next: foreground service, charts and statistics, replay and integration tests.
+Current validation: JVM tests, Android emulator integration CI and pending physical-device/market trials.
 
 ## Settings
 Margin, leverage 1–20, fee assumption, target, initial loss, activation, trailing distance and max spread are editable. Existing positions keep their opening settings. Asset selection changes only the displayed chart; all markets remain active. Closed trade records include the symbol; trades and account state are stored in SQLite.
@@ -54,3 +54,6 @@ New runtime positions use a fixed adverse slippage of 0.01% per fill on top of b
 
 ## Runtime optimization v0.13
 Closed-candle EMA values and chart points are cached and invalidated on new candles or gaps; the live chart computes only its tail. Realized trade statistics are refreshed on account/history/funding changes; chart rendering samples at most 600 values while preserving bucket extrema, and drawdown still uses the full series. Only visible radar/trade pages update their rows. REST warmup uses at most three concurrent workers and 20-second call timeout; reconnect delays increase from 2 seconds up to 8 seconds with an open position or 60 seconds otherwise. Quote streams start before REST warmup; missing mark data and candle discontinuities trigger recovery. Notification content changes only when its displayed state changes. Settings show quote and reconnect counters (session only). All valid received executable quotes remain eligible for position management; no intentional quote sampling. Ten per-symbol sockets, synchronous SQLite writes, full in-memory trade history and the service wake lock remain. Battery/CPU savings are not measured; device profiling and long-duration verification are required.
+
+## Release candidate 1.0.0-rc1
+Gap losses for new isolated-model positions are capped at their allocated margin, with the difference recorded as an isolated margin adjustment; a gap SL is not falsely called a mark-based liquidation. An entry that would immediately breach the net stop after estimated costs is rejected. Historical legacy positions retain their original model. Android integration tests exercise migration from schema 1, reopen/restore, atomic replacement rollback, and offline navigation across five pages. GitHub CI records APK SHA-256 and certificate information. For a persistent debug signing key, the repository owner must configure ANDROID_DEBUG_KEYSTORE_B64 with an existing compatible Android debug keystore; without it, installation over an older build cannot be guaranteed. No signing key is committed. The APK is a debug release candidate, not a production signed release. Physical-device checks, network tests, measured battery use, real-data forward validation and visual matching remain pending. Event and signal audit databases and their preferences are not included in portable backups. No API keys or real orders.
