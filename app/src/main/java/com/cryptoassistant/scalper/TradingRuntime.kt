@@ -1,0 +1,179 @@
+package com.cryptoassistant.scalper
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import okhttp3.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+// Shared by the service and screen, accessed exclusively on the main looper.
+class TradingRuntime private constructor(context: Context) {
+    companion object {
+        private var instance: TradingRuntime?=null
+        fun get(context: Context): TradingRuntime = instance ?: TradingRuntime(context.applicationContext).also { instance=it }
+    }
+    val account=VirtualAccount()
+    private val ledger=SqlLedger(context)
+    var storageReady=false
+        private set
+    var storageError: String?=null
+        private set
+    val assets=listOf("BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT")
+    data class MarketState(val engine: Engine,var generation: Int=0,var book: WebSocket?=null,
+        var market: WebSocket?=null,var latest: Quote?=null,var marketAt: Long=0,
+        var liveCandle: Candle?=null,var status: String="Отключено")
+    val markets=assets.associateWith { name -> MarketState(Engine(account).apply { selectSymbol(name) }) }
+    private val handler=Handler(Looper.getMainLooper())
+    private val client=OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS)
+        .readTimeout(15,TimeUnit.SECONDS).pingInterval(30,TimeUnit.SECONDS).build()
+    var running=false
+        private set
+    var autoEntries=false
+        private set
+    private val prefs=context.getSharedPreferences("scalper-settings",Context.MODE_PRIVATE)
+    init {
+        val settings=try {
+            val o=JSONObject(prefs.getString("settings","{}") ?: "{}")
+            val d=Settings()
+            Settings(o.optDouble("margin",d.margin),o.optInt("leverage",d.leverage),o.optDouble("fee",d.fee),
+                o.optDouble("target",d.target),o.optDouble("initialLoss",d.initialLoss),o.optDouble("activation",d.activation),
+                o.optDouble("trailGap",d.trailGap),o.optDouble("maxSpread",d.maxSpread))
+        } catch(_:Exception) { Settings() }
+        markets.values.forEach { it.engine.settings=settings }
+        try {
+            account.attach(ledger,assets.toSet())
+            markets.values.forEach { it.engine.restore() }
+            storageReady=true
+        } catch(e:Exception) { storageError="Ошибка восстановления SQLite: "+(e.message ?: e.javaClass.simpleName) }
+    }
+    val activeCount get()=markets.values.count { it.engine.position!=null }
+    fun readyCount(now:Long=System.currentTimeMillis())=markets.values.count { m ->
+        m.latest?.let { now-it.time in 0..3000 }==true && now-m.marketAt in 0..5000 &&
+            m.engine.m1.averages()!=null && m.engine.m5.averages()!=null
+    }
+    fun setEntries(enabled:Boolean) {
+        autoEntries=enabled && running && storageReady && storageError==null
+        markets.values.forEach { it.engine.enabled=autoEntries }
+    }
+    private val watchdog=object:Runnable {
+        override fun run() {
+            if(!running) return
+            val now=System.currentTimeMillis()
+            markets.forEach { (name,m) ->
+                if(m.latest?.let { now-it.time > 10_000 }==true || m.marketAt>0 && now-m.marketAt>15_000)
+                    retry(name,m.generation,"Нет свежих данных")
+            }
+            handler.postDelayed(this,1000)
+        }
+    }
+    fun start() {
+        if(running || !storageReady) return
+        running=true
+        assets.forEach { connect(it) }
+        handler.post(watchdog)
+    }
+    fun stop() {
+        setEntries(false)
+        running=false
+        handler.removeCallbacksAndMessages(null)
+        markets.values.forEach { m ->
+            m.generation++
+            m.book?.cancel(); m.market?.cancel()
+            m.latest=null; m.liveCandle=null; m.marketAt=0
+            m.engine.invalidate(); m.status="Остановлено"
+        }
+    }
+    private fun retry(name: String,g: Int,why: String) {
+        val m=markets.getValue(name)
+        if (!running || m.generation != g) return
+        m.generation++
+        m.book?.cancel(); m.market?.cancel()
+        m.latest=null; m.liveCandle=null; m.marketAt=0
+        m.engine.invalidate(); m.status=why+" · переподключение"
+        val next=m.generation
+        handler.postDelayed({ if(running && m.generation==next) connect(name) },3000)
+    }
+    private fun connect(name: String) {
+        val m=markets.getValue(name)
+        val g=++m.generation
+        val stream=name.lowercase(Locale.ROOT)
+        m.status="Загрузка истории"
+        thread {
+            try {
+                val rows=listOf("1m","5m").associateWith { interval ->
+                    val url="https://fapi.binance.com/fapi/v1/klines?symbol="+name+"&interval="+interval+"&limit=250"
+                    client.newCall(Request.Builder().url(url).build()).execute().use { res ->
+                        check(res.isSuccessful) { "HTTP "+res.code }
+                        val arr=JSONArray(res.body!!.string())
+                        val now=System.currentTimeMillis()
+                        (0 until arr.length()).map { arr.getJSONArray(it) }.filter { it.getLong(6)<now }
+                            .map { Candle(it.getLong(0),it.getDouble(4),it.getDouble(5),it.getDouble(1),it.getDouble(2),it.getDouble(3)) }
+                    }
+                }
+                handler.post {
+                    if(!running || m.generation!=g) return@post
+                    m.engine.invalidate()
+                    rows.forEach { (interval,bars) -> bars.forEach { m.engine.candle(interval,it,false) } }
+                    m.status="Ожидание потоков"
+                    m.marketAt=System.currentTimeMillis()
+                    m.book=socket(name,g,true,"wss://fstream.binance.com/public/ws/$stream@bookTicker")
+                    m.market=socket(name,g,false,"wss://fstream.binance.com/market/stream?streams=$stream@kline_1m/$stream@kline_5m")
+                    handler.postDelayed({ if(running && m.generation==g && m.latest==null) retry(name,g,"Нет котировок") },15000)
+                }
+            } catch(e:Exception) { handler.post { retry(name,g,"REST: "+(e.message ?: "ошибка")) } }
+        }
+    }
+    private fun socket(name: String,g: Int,book: Boolean,url: String): WebSocket =
+        client.newWebSocket(Request.Builder().url(url).build(),object: WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket,text: String) {
+                try {
+                    val raw=JSONObject(text)
+                    val obj=raw.optJSONObject("data") ?: raw
+                    if(obj.getString("s")!=name) return
+                    val received=System.currentTimeMillis()
+                    if(book) {
+                        val q=Quote(obj.getDouble("b"),obj.getDouble("a"),obj.optLong("E",received))
+                        handler.post {
+                            val m=markets.getValue(name)
+                            if(running && m.generation==g && q.valid && received-q.time in 0..3000 &&
+                                q.time >= (m.latest?.time ?: 0L)) {
+                                m.latest=q
+                                if(storageReady && (m.engine.position!=null || received-m.marketAt in 0..5000)) {
+                                    try { m.engine.quote(q,System.currentTimeMillis()) }
+                                    catch(e:Exception) {
+                                        storageError="Ошибка записи SQLite: "+(e.message ?: e.javaClass.simpleName)
+                                        autoEntries=false
+                                        markets.values.forEach { it.engine.enabled=false }
+                                        
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val k=obj.getJSONObject("k")
+                        val candle=Candle(k.getLong("t"),k.getDouble("c"),k.getDouble("v"),k.getDouble("o"),k.getDouble("h"),k.getDouble("l"))
+                        val interval=k.getString("i")
+                        val closed=k.getBoolean("x")
+                        handler.post {
+                            val m=markets.getValue(name)
+                            if(running && m.generation==g && candle.valid) {
+                                m.marketAt=received
+                                if(closed) m.engine.candle(interval,candle,true)
+                                if(interval=="1m") m.liveCandle=if(closed) null else candle
+                            }
+                        }
+                    }
+                } catch(e:Exception) { handler.post { retry(name,g,"Ошибка данных") } }
+            }
+            override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?) {
+                handler.post { retry(name,g,"WebSocket: "+(t.message ?: "ошибка")) }
+            }
+            override fun onClosed(webSocket:WebSocket,code:Int,reason:String) {
+                handler.post { retry(name,g,"Поток закрыт") }
+            }
+        })
+}
