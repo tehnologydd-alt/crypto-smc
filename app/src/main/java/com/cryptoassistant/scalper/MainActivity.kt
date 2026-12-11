@@ -256,8 +256,12 @@ class MainActivity : Activity() {
         val storage=card(); heading(storage,"ЛОКАЛЬНОЕ ХРАНИЛИЩЕ")
         field(storage,"SQLite · баланс, позиции, история и SL",14,white,true)
         field(storage,"Восстановление при запуске. Новые входы включаются вручную.",12,muted)
+        action(storage,"Создать резервную копию",true) { chooseBackupDestination(false) }
+        action(storage,"Восстановить из файла") { chooseRestoreFile() }
+        action(storage,"Экспорт копии до восстановления") { chooseBackupDestination(true) }
+        field(storage,"Импорт заменяет локальные записи только после подтверждения. Текущие позиции должны быть закрыты, мониторинг остановлен.",11,muted)
         val about=card(); heading(about,"О ПРОГРАММЕ")
-        field(about,"Crypto Assistant · v0.8.0",16,white,true)
+        field(about,"Crypto Assistant · v0.9.0",16,white,true)
         field(about,"Binance USDⓈ-M · EMA 9 / 21 / 50 · M1 + M5\nТолько виртуальная торговля",13,muted)
         val bar=row().apply { setBackgroundColor(surface); setPadding(dp(3),dp(5),dp(3),dp(5)) }
         root.addView(bar,LinearLayout.LayoutParams(-1,dp(64)))
@@ -282,11 +286,73 @@ class MainActivity : Activity() {
     }
     override fun onSaveInstanceState(outState:Bundle) { outState.putInt("tab",tab); super.onSaveInstanceState(outState) }
     override fun onBackPressed() { if(tab!=0) navigate(0) else super.onBackPressed() }
-    private fun saveSettings(s: Settings) {
-        val o = JSONObject().put("margin",s.margin).put("leverage",s.leverage)
-            .put("fee",s.fee).put("target",s.target).put("initialLoss",s.initialLoss)
-            .put("activation",s.activation).put("trailGap",s.trailGap).put("maxSpread",s.maxSpread)
-        prefs.edit().putString("settings",o.toString()).apply()
+    private fun chooseBackupDestination(previous:Boolean) {
+        if(previous && !runtime.hasPreviousBackup()) {
+            Toast.makeText(this,"Предыдущей копии пока нет",Toast.LENGTH_SHORT).show(); return
+        }
+        try {
+            val stamp=java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(java.util.Date())
+            startActivityForResult(android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("application/json")
+                .putExtra(android.content.Intent.EXTRA_TITLE,if(previous) "crypto-assistant-before-restore-"+stamp+".json" else "crypto-assistant-"+stamp+".json"),
+                if(previous) 212 else 210)
+        } catch(e:Exception) { backupError(e) }
+    }
+    private fun chooseRestoreFile() {
+        if(runtime.running || runtime.activeCount>0) {
+            Toast.makeText(this,"Сначала завершите позиции и остановите мониторинг",Toast.LENGTH_LONG).show(); return
+        }
+        try {
+            startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("application/json"),211)
+        } catch(e:Exception) { backupError(e) }
+    }
+    private fun backupError(e:Exception) {
+        if(!isFinishing && !isDestroyed) AlertDialog.Builder(this).setTitle("Ошибка резервного копирования")
+            .setMessage(e.message ?: e.javaClass.simpleName).setPositiveButton("OK",null).show()
+    }
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if(resultCode!=RESULT_OK) return
+        val uri=data?.data ?: return
+        when(requestCode) {
+            210,212 -> {
+                try {
+                    val bytes=if(requestCode==212) runtime.previousBackup() else runtime.exportBackup()
+                    kotlin.concurrent.thread {
+                        try {
+                            contentResolver.openOutputStream(uri,"wt")!!.use { it.write(bytes) }
+                            runOnUiThread { if(!isDestroyed) Toast.makeText(this,"Резервная копия сохранена",Toast.LENGTH_LONG).show() }
+                        } catch(e:Exception) { runOnUiThread { backupError(e) } }
+                    }
+                } catch(e:Exception) { backupError(e) }
+            }
+            211 -> {
+                val symbols=assets.toSet()
+                kotlin.concurrent.thread {
+                    try {
+                        val bytes=contentResolver.openInputStream(uri)!!.use { BackupCodec.read(it) }
+                        val backup=BackupCodec.decode(bytes,symbols)
+                        runOnUiThread {
+                            if(isFinishing || isDestroyed) return@runOnUiThread
+                            val snap=backup.snapshot
+                            val date=java.text.SimpleDateFormat("dd.MM.yyyy HH:mm",Locale.getDefault()).format(java.util.Date(backup.createdAt))
+                            AlertDialog.Builder(this).setTitle("Восстановить резервную копию?")
+                                .setMessage("Копия: "+date+"\nБаланс: "+money(snap.balance)+" USDT\nСделки: "+snap.trades.size+"\nОткрытые позиции: "+snap.positions.size+"\nОперации средств: "+snap.cashFlows.size+"\n\nТекущая база будет заменена. Перед импортом прежние данные сохранятся отдельно.")
+                                .setNegativeButton("Отмена",null).setPositiveButton("Восстановить") { _,_ ->
+                                    try {
+                                        runtime.restoreBackup(backup)
+                                        renderedHistorySize=-1
+                                        render()
+                                        if(runtime.activeCount>0) sendService(TradingService.ACTION_START)
+                                        Toast.makeText(this,"Копия восстановлена. Новые входы отключены.",Toast.LENGTH_LONG).show()
+                                    } catch(e:Exception) { backupError(e) }
+                                }.show()
+                        }
+                    } catch(e:Exception) { runOnUiThread { backupError(e) } }
+                }
+            }
+        }
     }
     private fun showAsset(name: String) {
         symbol=name
@@ -359,8 +425,7 @@ class MainActivity : Activity() {
                     require(v.all { it.isFinite() } && v[1] == v[1].toInt().toDouble())
                     require(v[0] <= engine.balance)
                     val next = Settings(v[0],v[1].toInt(),v[2]/100,v[3]/100,v[4]/100,v[5]/100,v[6]/100,v[7]/100)
-                    markets.values.forEach { it.engine.settings = next }
-                    saveSettings(next)
+                    runtime.updateSettings(next)
                     render()
                     dialog.dismiss()
                 } catch (_: Exception) {
