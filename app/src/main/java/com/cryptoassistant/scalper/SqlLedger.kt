@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
 
-class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"scalper-ledger.db",null,1), LedgerStore {
+class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"scalper-ledger.db",null,2), LedgerStore {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.execSQL("PRAGMA synchronous=FULL")
@@ -17,9 +17,14 @@ class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"
         db.execSQL("CREATE TABLE positions (symbol TEXT PRIMARY KEY, payload TEXT NOT NULL, used_bar INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE used_bars (symbol TEXT PRIMARY KEY, bar INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE trades (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, side TEXT NOT NULL, entry REAL NOT NULL, exit REAL NOT NULL, net REAL NOT NULL, fee REAL NOT NULL, reason TEXT NOT NULL, opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL)")
+        createCashFlows(db)
     }
     override fun onUpgrade(db: SQLiteDatabase,oldVersion: Int,newVersion: Int) {
-        error("Unsupported ledger migration: "+oldVersion+" -> "+newVersion)
+        if(oldVersion==1 && newVersion==2) createCashFlows(db)
+        else error("Unsupported ledger migration: "+oldVersion+" -> "+newVersion)
+    }
+    private fun createCashFlows(db:SQLiteDatabase) {
+        db.execSQL("CREATE TABLE cash_flows (id INTEGER PRIMARY KEY AUTOINCREMENT, amount REAL NOT NULL, time INTEGER NOT NULL)")
     }
     private fun encode(p: Position): String {
         val s=p.settings
@@ -61,7 +66,14 @@ class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"
         val bars=db.rawQuery("SELECT symbol,bar FROM used_bars",null).use { c ->
             buildMap { while(c.moveToNext()) put(c.getString(0),c.getLong(1)) }
         }
-        return LedgerSnapshot(balance,trades,positions,bars)
+        val flows=db.rawQuery("SELECT amount,time FROM cash_flows ORDER BY id",null).use { c ->
+            buildList { while(c.moveToNext()) add(CashFlow(c.getDouble(0),c.getLong(1))) }
+        }
+        return LedgerSnapshot(balance,trades,positions,bars,flows)
+    }
+    override fun cashFlow(flow: CashFlow,balance: Double)=transaction { db ->
+        db.insertOrThrow("cash_flows",null,ContentValues().apply { put("amount",flow.amount); put("time",flow.time) })
+        check(db.update("account",ContentValues().apply { put("balance",balance) },"id=1",null)==1)
     }
     override fun open(saved: SavedPosition) = transaction { db ->
         val v=ContentValues().apply { put("symbol",saved.symbol); put("payload",encode(saved.position)); put("used_bar",saved.usedBar) }
