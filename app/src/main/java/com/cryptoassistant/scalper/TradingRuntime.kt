@@ -118,8 +118,8 @@ class TradingRuntime private constructor(private val context: Context) {
             markets.forEach { (name,m) ->
                 val bookStale=m.book!=null && now-(m.latest?.time ?: m.connectedAt)>10_000
                 val marketStale=m.market!=null && (now-m.marketAt>15_000 || now-m.markAt>12_000)
-                val missingBar=m.market!=null && now-m.connectedAt>15_000 &&
-                    ((m.engine.m1.lastTime+120_000L < now-5_000L) || (m.engine.m5.lastTime+600_000L < now-5_000L))
+                val missingBar=m.market!=null && now-m.marketAt in 0..15_000 && now-m.connectedAt>15_000 &&
+                    (!m.engine.m1.ready || !m.engine.m5.ready || (m.engine.m1.lastTime+120_000L < now-5_000L) || (m.engine.m5.lastTime+600_000L < now-5_000L))
                 if(bookStale || marketStale || missingBar) retry(name,m.generation,if(missingBar) "Пропуск свечи" else "Нет свежих данных")
                 else if(m.connectedAt>0 && now-m.connectedAt>30_000 && m.market!=null && m.latest?.let { now-it.time in 0..3000 }==true &&
                     now-m.markAt in 0..5000 && m.engine.m1.ready && m.engine.m5.ready) m.failures=0
