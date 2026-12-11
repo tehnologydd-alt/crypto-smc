@@ -316,6 +316,18 @@ class EngineTest {
         assertEquals(-1000.0,sample.minOrNull()!!,0.0)
         assertEquals(9999.0,sample.maxOrNull()!!,0.0)
     }
+    @Test fun isolatedGapCannotConsumeOtherPositionsMargin() {
+        val p=Position(Side.LONG,100.0,0.5,Settings(),1000L,slippage=0.0001,maintenanceRate=0.005)
+        val store=MemoryLedger(LedgerSnapshot(100.0,emptyList(),listOf(SavedPosition("BTCUSDT",p,0L)),emptyMap()))
+        val a=VirtualAccount().apply { attach(store,setOf("BTCUSDT")) }
+        val e=Engine(a,true).also { it.restore() }
+        e.quote(Quote(10.0,10.01,2000L),2000L)
+        val t=a.history.single()
+        assertEquals("SL",t.reason)
+        assertEquals(-10.0,t.net,1e-10)
+        assertEquals(90.0,a.balance,1e-10)
+        assertTrue(t.liquidationAdjustment>0)
+    }
     @Test fun staleQuoteCannotOpen() {
         val e=Engine()
         e.enabled=true
