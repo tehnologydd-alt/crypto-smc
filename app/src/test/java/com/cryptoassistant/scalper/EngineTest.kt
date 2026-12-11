@@ -108,17 +108,17 @@ class EngineTest {
     @Test fun restoreStopAndSettleExactlyOnce() {
         val p=Position(Side.LONG,100.0,0.5,Settings(),60_000L,0.001,0.002)
         val store=MemoryLedger(LedgerSnapshot(100.0,emptyList(),listOf(SavedPosition("BTCUSDT",p,60_000)),mapOf("BTCUSDT" to 60_000L)))
-        fun restore(): Pair<VirtualAccount,Engine> {
+        fun restoredPair(): Pair<VirtualAccount,Engine> {
             val a=VirtualAccount().apply { attach(store,setOf("BTCUSDT")) }
-            return a to Engine(a).apply { restore() }
+            return a to Engine(a).also { it.restore() }
         }
-        val (a,e)=restore()
+        val (a,e)=restoredPair()
         assertEquals(10.0,a.reserved,1e-10)
         assertEquals(0.001,e.position!!.stopNet,1e-10)
         val now=180_000L
         e.quote(Quote(100.4,100.41,now),now)
         assertTrue(e.position!!.stopNet>0.001)
-        val (a2,e2)=restore()
+        val (a2,e2)=restoredPair()
         assertEquals(e.position!!.stopNet,e2.position!!.stopNet,1e-10)
         store.failClose=true
         try { e2.quote(Quote(100.1,100.11,now+1),now+1); fail("Expected storage failure") } catch (_: IllegalStateException) {}
@@ -127,7 +127,7 @@ class EngineTest {
         store.failClose=false
         e2.quote(Quote(100.1,100.11,now+2),now+2)
         assertNull(e2.position)
-        val (a3,e3)=restore()
+        val (a3,e3)=restoredPair()
         assertNull(e3.position)
         assertEquals(0.0,a3.reserved,1e-10)
         assertEquals(1,a3.history.size)
