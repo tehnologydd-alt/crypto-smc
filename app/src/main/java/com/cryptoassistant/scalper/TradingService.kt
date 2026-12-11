@@ -42,7 +42,7 @@ class TradingService: Service() {
     private val update=object:Runnable {
         override fun run() {
             if(!started) return
-            val body=runtime.storageError ?: "Активы: "+runtime.readyCount()+"/"+runtime.assets.size+
+            val body=runtime.storageError ?: "Активы: "+runtime.readyCount()+"/"+runtime.monitoredAssets.size+
                 " · Позиции: "+runtime.activeCount+" · Входы: "+(if(runtime.autoEntries) "ВКЛ" else "ПАУЗА")
             if(body!=lastBody) { manager.notify(ID,notification(body)); lastBody=body }
             handler.postDelayed(this,5000)
