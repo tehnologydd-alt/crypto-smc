@@ -191,6 +191,19 @@ class EngineTest {
         val p=SavedPosition("BTCUSDT",Position(Side.LONG,100.0,0.5,Settings(),1000L),0L)
         try { BackupCodec.validate(invalid.copy(balance=100.0,positions=listOf(p,p)),symbols); fail("Expected duplicate rejection") } catch(_:IllegalArgumentException) {}
     }
+    @Test fun trailingNotificationsOnlyCrossMeaningfulLevels() {
+        assertNull(EventRules.trail(-0.0025,-0.001))
+        assertEquals(EventKind.BREAK_EVEN,EventRules.trail(-0.0025,0.0))
+        assertNull(EventRules.trail(0.0,0.00049))
+        assertEquals(EventKind.TRAIL,EventRules.trail(0.00049,0.0005))
+        assertNull(EventRules.trail(0.0005,0.0006))
+        assertNull(EventRules.trail(0.001,0.0005))
+        assertEquals(EventKind.TRAIL,EventRules.trail(0.001,0.0015))
+        assertEquals(EventKind.PROFIT_SL,EventRules.close("SL",0.01))
+        assertEquals(EventKind.SL,EventRules.close("SL",0.0))
+        assertEquals(EventKind.SL,EventRules.close("SL",-0.01))
+        assertEquals(EventKind.TP,EventRules.close("TP",0.1))
+    }
     @Test fun staleQuoteCannotOpen() {
         val e=Engine()
         e.enabled=true
