@@ -1,6 +1,6 @@
 # Crypto Assistant — MA Scalper
 
-Android/Kotlin, v0.6.0. Virtual simulation only; no private exchange endpoints or real orders.
+Android/Kotlin, v0.7.0. Virtual simulation only; no private exchange endpoints or real orders.
 
 - Selectable BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT and XRPUSDT USD-M: REST warmup of closed M1/M5 candles, separate current Binance public bookTicker and market kline WebSockets.
 - EMA 9/21/50, direction, slope, separation, volume and spread filters. One entry per fresh closed M1 bar; M5 confirmation.
@@ -33,3 +33,6 @@ The database retains realized balance, complete closed trades (including timesta
 
 ## Foreground monitoring v0.6
 A process-wide trading runtime is owned by a started Android foreground service. The activity only renders and controls the shared runtime; leaving the activity no longer closes feeds. A persistent notification includes pause-entry and stop controls. Stop is refused while positions exist (new entries pause). Explicit stop when flat persists; reopening can start monitoring again. The service uses specialUse type and a partial wake lock while active. A sticky service restart restores the SQLite ledger and starts monitoring with new entries disabled. Force-stop, OS/OEM restrictions, Doze and network gaps can interrupt monitoring. No auto-start after reboot; no claim of uninterrupted execution. Device lifecycle, battery consumption and notification permission behavior require runtime testing. Google Play special-use declaration/review would be required for distribution there.
+
+## UI v0.7
+Five fixed bottom navigation destinations: Overview, Market, Trades, History, Settings. Dark navy cards, blue navigation, green/red PnL, real candle/EMA chart and per-symbol sparklines, realized balance chart, outcome donut, per-symbol results, paged closed-trade list. Charts do not fabricate data. Realized drawdown excludes intratrade equity. History shows TP, profitable SL, exactly zero SL and other/negative outcomes. UI uses the existing foreground runtime and SQLite unchanged. The previous chat mockups are visual targets; device screenshots and pixel-level verification have not yet been performed.
