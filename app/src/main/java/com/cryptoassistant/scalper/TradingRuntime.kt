@@ -44,6 +44,39 @@ class TradingRuntime private constructor(private val context: Context) {
     private val warmups=Executors.newFixedThreadPool(3)
     private val restClient=OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS)
         .readTimeout(15,TimeUnit.SECONDS).callTimeout(20,TimeUnit.SECONDS).build()
+    @Volatile private var exchangeOffset=0L
+    private var clockSyncAt=0L
+    private var clockSyncing=false
+    private var clockGeneration=0L
+    private var clockError:String?=null
+    fun exchangeNow():Long=System.currentTimeMillis()+exchangeOffset
+    private fun syncClock() {
+        if(clockSyncing || !running) return
+        clockSyncing=true
+        val gen=clockGeneration
+        warmups.submit {
+            try {
+                val start=System.currentTimeMillis()
+                val server=restClient.newCall(Request.Builder().url("https://fapi.binance.com/fapi/v1/time").build()).execute().use { r ->
+                    check(r.isSuccessful) { "HTTP "+r.code }
+                    JSONObject(r.body!!.string()).getLong("serverTime")
+                }
+                val end=System.currentTimeMillis()
+                require(end-start in 0..2000 && server>0) { "Большая задержка синхронизации" }
+                val offset=server-(start+(end-start)/2)
+                handler.post {
+                    if(!running || gen!=clockGeneration) return@post
+                    exchangeOffset=offset; clockSyncAt=System.currentTimeMillis(); clockSyncing=false; clockError=null
+                }
+            } catch(e:Exception) {
+                handler.post {
+                    if(!running || gen!=clockGeneration) return@post
+                    clockSyncing=false; clockSyncAt=System.currentTimeMillis()-270_000
+                    clockError=e.message ?: e.javaClass.simpleName
+                }
+            }
+        }
+    }
     var running=false
         private set
     var autoEntries=false
@@ -107,7 +140,7 @@ class TradingRuntime private constructor(private val context: Context) {
         }
     }
     val activeCount get()=markets.values.count { it.engine.position!=null }
-    fun readyCount(now:Long=System.currentTimeMillis())=markets.values.count { m ->
+    fun readyCount(now:Long=exchangeNow())=markets.values.count { m ->
         m.latest?.let { now-it.time in 0..3000 }==true && now-m.marketAt in 0..5000 &&
             m.historyReady && m.engine.m1.ready && m.engine.m5.ready && m.engine.mark?.let { now-it.time in 0..5000 }==true
     }
@@ -117,25 +150,29 @@ class TradingRuntime private constructor(private val context: Context) {
     }
     fun connectionStatus(name:String):String {
         val m=markets.getValue(name)
-        val now=System.currentTimeMillis()
+        val now=exchangeNow()
         fun age(t:Long)=if(t>0) ((now-t).coerceAtLeast(0)/1000).toString()+" с" else "—"
         return "Bid/Ask: "+m.bookStatus+" · возраст "+age(m.bookAt)+
             "\nСвечи: "+m.marketStatus+" · возраст "+age(m.marketAt)+
             "\nMark: "+age(m.markAt)+
-            (m.clockDelta?.let { "\nРазница времени E/телефон: "+it+" мс" } ?: "")+
+            (m.clockDelta?.let { "\nЗадержка по времени Binance: "+it+" мс" } ?: "")+
+            "\nПоправка часов: "+exchangeOffset+" мс"+
+            (clockError?.let { " · время: "+it } ?: "")+
             (if(m.lastError.isNotEmpty()) "\nПоследний сбой: "+m.lastError else "")
     }
     private val watchdog=object:Runnable {
         override fun run() {
             if(!running) return
-            val now=System.currentTimeMillis()
+            val local=System.currentTimeMillis()
+            val now=exchangeNow()
+            if(local-clockSyncAt>300_000) syncClock()
             groups.forEach { (kind,g) ->
-                if(g.connection==null && now>=g.retryAt) connectGroup(kind)
-                else if(g.connection!=null && now-maxOf(g.started,g.lastMessage)>25_000)
+                if(g.connection==null && local>=g.retryAt) connectGroup(kind)
+                else if(g.connection!=null && local-maxOf(g.started,g.lastMessage)>25_000)
                     failGroup(kind,g.generation,"Нет сообщений WebSocket")
             }
             markets.forEach { (name,m) ->
-                if(m.warmup==null && !m.historyReady && now>=m.retryAt) warmup(name,m)
+                if(m.warmup==null && !m.historyReady && local>=m.retryAt) warmup(name,m)
                 if(m.historyReady && m.warmup==null && m.marketAt>0 &&
                     (!m.engine.m1.ready || !m.engine.m5.ready ||
                     m.engine.m1.lastTime+120_000L<now-5_000L || m.engine.m5.lastTime+600_000L<now-5_000L)) {
@@ -152,13 +189,14 @@ class TradingRuntime private constructor(private val context: Context) {
     fun start() {
         if(running || !storageReady) return
         running=true
+        clockGeneration++; clockSyncAt=0; syncClock()
         groups.values.forEach { it.retryAt=0; it.failures=0 }
         markets.forEach { (name,m) -> m.generation++; m.historyReady=false; m.retryAt=0; warmup(name,m) }
         FeedGroup.entries.forEach { connectGroup(it) }
         handler.post(watchdog)
     }
     fun stop() {
-        setEntries(false); running=false
+        setEntries(false); running=false; clockGeneration++; clockSyncing=false
         handler.removeCallbacksAndMessages(null)
         groups.values.forEach { g -> g.generation++; g.connection?.stop(); g.connection=null; g.retryAt=0 }
         markets.values.forEach { m ->
@@ -235,7 +273,7 @@ class TradingRuntime private constructor(private val context: Context) {
                     restClient.newCall(Request.Builder().url(url).build()).execute().use { res ->
                         check(res.isSuccessful) { "HTTP "+res.code+" "+(res.body?.string()?.take(180) ?: "") }
                         val arr=JSONArray(res.body!!.string())
-                        val now=System.currentTimeMillis()
+                        val now=exchangeNow()
                         (0 until arr.length()).map { arr.getJSONArray(it) }.filter { it.getLong(6)<now }
                             .map { Candle(it.getLong(0),it.getDouble(4),it.getDouble(5),it.getDouble(1),it.getDouble(2),it.getDouble(3)) }
                     }
@@ -268,9 +306,10 @@ class TradingRuntime private constructor(private val context: Context) {
         val obj=BinanceStreams.payload(raw) ?: return
         val name=obj.optString("s")
         val m=markets[name] ?: return
-        val now=System.currentTimeMillis()
-        state.lastMessage=now
-        if(now-state.started>30_000) state.failures=0
+        val local=System.currentTimeMillis()
+        val now=exchangeNow()
+        state.lastMessage=local
+        if(local-state.started>30_000) state.failures=0
         if(kind==FeedGroup.BOOK) {
             val q=Quote(obj.getDouble("b"),obj.getDouble("a"),obj.optLong("E",0L))
             if(!q.valid || q.time<=0) return
