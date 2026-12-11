@@ -238,7 +238,8 @@ class Engine(private val account: VirtualAccount = VirtualAccount()) {
             return
         }
         if(!enabled || candidate==0L || candidate<=usedBar) return
-        if(candidate+60_000 != (now/60_000)*60_000 || m5.lastTime+300_000 != (now/300_000)*300_000) {
+        if(candidate+60_000 != (now/60_000)*60_000) return
+        if(m5.lastTime+300_000 != (now/300_000)*300_000) {
             decision(SignalReason.STALE); return
         }
         val assessment=assessment()
