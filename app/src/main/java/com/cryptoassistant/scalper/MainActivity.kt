@@ -21,26 +21,22 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
-    private val account = VirtualAccount()
-    private val ledger by lazy { SqlLedger(applicationContext) }
-    private var storageReady=false
-    private var storageError: String?=null
-    private val assets = listOf("BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT")
-    private val markets = assets.associateWith { name -> MarketState(Engine(account).apply { selectSymbol(name) }) }
-    private val engine get() = markets.getValue(symbol).engine
-    private val selected get() = markets.getValue(symbol)
-    private var autoEntries = false
-    private data class MarketState(val engine: Engine, var generation: Int = 0, var book: WebSocket? = null,
-        var market: WebSocket? = null, var latest: Quote? = null, var marketAt: Long = 0,
-        var liveCandle: Candle? = null, var status: String = "Отключено")
-    private val handler = Handler(Looper.getMainLooper())
-    private val client = OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS)
-        .readTimeout(15,TimeUnit.SECONDS).pingInterval(30,TimeUnit.SECONDS).build()
-    private var running = false
-    private val latest get() = selected.latest
-    private val marketAt get() = selected.marketAt
-    private val status get() = selected.status
-    private val liveCandle get() = selected.liveCandle
+    private val runtime by lazy { TradingRuntime.get(applicationContext) }
+    private val account get()=runtime.account
+    private val assets get()=runtime.assets
+    private val markets get()=runtime.markets
+    private val engine get()=markets.getValue(symbol).engine
+    private val selected get()=markets.getValue(symbol)
+    private val storageReady get()=runtime.storageReady
+    private val storageError get()=runtime.storageError
+    private val latest get()=selected.latest
+    private val marketAt get()=selected.marketAt
+    private val status get()=selected.status
+    private val liveCandle get()=selected.liveCandle
+    private val handler=Handler(Looper.getMainLooper())
+    private var visible=false
+    private lateinit var serviceButton: Button
+    private var serviceError: String?=null
     private val marketRows = mutableMapOf<String,TextView>()
     private var symbol = "BTCUSDT"
     private lateinit var assetButton: Button
@@ -76,31 +72,16 @@ class MainActivity : Activity() {
             setPadding(0,dp(3),0,dp(3)); parent.addView(this)
         }
     private lateinit var toggle: Button
-    private val ticker = object : Runnable {
+    private val ticker=object:Runnable {
         override fun run() {
-            if (!running) return
-            val now = System.currentTimeMillis()
-            markets.forEach { (name,m) ->
-                if (m.latest?.let { now-it.time > 10_000 } == true || m.marketAt > 0 && now-m.marketAt > 15_000)
-                    retry(name,m.generation,"Нет свежих данных")
-            }
+            if(!visible) return
             render()
-            handler.postDelayed(this,250)
+            handler.postDelayed(this,500)
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         symbol = prefs.getString("symbol","BTCUSDT").takeIf { it in assets } ?: "BTCUSDT"
-        val initial = loadSettings()
-        markets.values.forEach { it.engine.settings = initial }
-        try {
-            account.attach(ledger,assets.toSet())
-            markets.values.forEach { it.engine.restore() }
-            storageReady=true
-        } catch(e: Exception) {
-            storageError="Ошибка восстановления SQLite: "+(e.message ?: e.javaClass.simpleName)
-        }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.rgb(13,20,33)
         window.navigationBarColor = Color.rgb(13,20,33)
         panel = LinearLayout(this).apply {
@@ -129,13 +110,18 @@ class MainActivity : Activity() {
             text = "Включить виртуальные входы"
             setOnClickListener {
                 if (!storageReady || storageError!=null) return@setOnClickListener
-                autoEntries = !autoEntries
-                markets.values.forEach { it.engine.enabled = autoEntries }
-                text = if (autoEntries) "Отключить новые входы" else "Включить виртуальные входы"
+                runtime.setEntries(!runtime.autoEntries)
                 render()
             }
         }
         panel.addView(toggle)
+        serviceButton=Button(this).apply {
+            text="Запустить мониторинг"
+            setOnClickListener {
+                if(runtime.running) sendService(TradingService.ACTION_STOP) else sendService(TradingService.ACTION_START)
+            }
+        }
+        panel.addView(serviceButton)
         val radar=card()
         field(radar,"РАДАР · 5 АКТИВОВ",12,muted)
         assets.forEach { name ->
@@ -170,14 +156,6 @@ class MainActivity : Activity() {
         text = value; textSize = size.toFloat(); setTextColor(Color.rgb(225,235,250)); setPadding(0,12,0,12)
         panel.addView(this)
     }
-    private fun loadSettings(): Settings = try {
-        val o = JSONObject(prefs.getString("settings","{}") ?: "{}")
-        val d = Settings()
-        Settings(o.optDouble("margin",d.margin),o.optInt("leverage",d.leverage),
-            o.optDouble("fee",d.fee),o.optDouble("target",d.target),
-            o.optDouble("initialLoss",d.initialLoss),o.optDouble("activation",d.activation),
-            o.optDouble("trailGap",d.trailGap),o.optDouble("maxSpread",d.maxSpread))
-    } catch (_: Exception) { Settings() }
     private fun saveSettings(s: Settings) {
         val o = JSONObject().put("margin",s.margin).put("leverage",s.leverage)
             .put("fee",s.fee).put("target",s.target).put("initialLoss",s.initialLoss)
@@ -242,7 +220,7 @@ class MainActivity : Activity() {
         val pnl = if (p!=null && q!=null && fresh) fmt(p.net(q.exit(p.side))) else "—"
         assetButton.isEnabled = true
         val s = engine.settings
-        configLabel.text = "EMA 9 / 21 / 50 · M1 + M5\nЦель "+fmt(s.target*100)+"% · SL −"+fmt(s.initialLoss*100)+"%\nБезубыток "+fmt(s.activation*100)+"% · отступ "+fmt(s.trailGap*100)+"%\nМаржа "+fmt(s.margin)+" USDT · ×"+s.leverage+" · комиссия "+fmt(s.fee*100)+"%/сторона\nНастройки применяются к новым позициям. SQLite: баланс и сделки сохраняются. Сопровождение пока только на открытом экране."
+        configLabel.text = "EMA 9 / 21 / 50 · M1 + M5\nЦель "+fmt(s.target*100)+"% · SL −"+fmt(s.initialLoss*100)+"%\nБезубыток "+fmt(s.activation*100)+"% · отступ "+fmt(s.trailGap*100)+"%\nМаржа "+fmt(s.margin)+" USDT · ×"+s.leverage+" · комиссия "+fmt(s.fee*100)+"%/сторона\nНастройки применяются к новым позициям. SQLite: баланс и сделки сохраняются. Сопровождение в фоновом сервисе при включённом мониторинге."
         val closed=engine.history
         val wins=closed.count { it.net>0 }
         val now=System.currentTimeMillis()
@@ -261,10 +239,14 @@ class MainActivity : Activity() {
         }
         recent.text=if(closed.isEmpty()) "Нет завершённых сделок" else closed.takeLast(5).asReversed().joinToString("\n") { it.symbol+" · "+it.side.name+" · "+it.reason+" · "+fmt(it.net)+" USDT" }
         accountValue.text=if(storageReady) String.format(Locale.US,"%.2f USDT",engine.balance) else "—"
-        toggle.isEnabled=storageReady && storageError==null
+        toggle.isEnabled=runtime.running && storageReady && storageError==null
+        toggle.text=if(runtime.autoEntries) "Отключить новые входы" else "Включить виртуальные входы"
+        serviceButton.text=if(runtime.running) "Остановить мониторинг" else "Запустить мониторинг"
         stats.text="Сделки: "+closed.size+"  ·  Win: "+(if(closed.isEmpty()) "—" else String.format(Locale.US,"%.1f%%",100.0*wins/closed.size))+"\nЧистый итог: "+fmt(closed.sumOf { it.net })+" USDT  ·  Комиссии: "+fmt(closed.sumOf { it.fee })+"\nПозиции: "+active+" / "+assets.size+"  ·  Резерв: "+fmt(account.reserved)+"\nСвободная маржа: "+fmt(account.available)+" USDT"
         dashboard.text=buildString {
             storageError?.let { appendLine(it+" · новые входы заблокированы") }
+            serviceError?.let { appendLine(it) }
+            appendLine(if(runtime.running) "Фоновый сервис: АКТИВЕН" else "Фоновый сервис: ОСТАНОВЛЕН")
             appendLine(if (ready) "● Данные актуальны" else "○ "+status)
             appendLine("Bid / Ask: "+(if (fresh && q!=null) fmt(q.bid)+" / "+fmt(q.ask) else "—"))
             append("Сигнал: "+(if(ready) engine.signal()?.name ?: "НЕТ" else "ОЖИДАНИЕ"))
@@ -284,116 +266,32 @@ class MainActivity : Activity() {
             progressText.text=if(rate==null) "Нет свежей цены" else "Цель "+fmt(p.settings.target*100)+"%  ·  "+(if(p.stopNet>=0) "SL в безубытке или прибыли" else "Начальная защита")
         }
     }
+    private fun sendService(action:String) {
+        try {
+            if(action==TradingService.ACTION_STOP && runtime.activeCount>0) {
+                runtime.setEntries(false)
+                Toast.makeText(this,"Новые входы отключены. Сначала дождитесь закрытия позиций.",Toast.LENGTH_LONG).show()
+                return
+            }
+            val intent=android.content.Intent(this,TradingService::class.java).setAction(action)
+            if(action==TradingService.ACTION_START) startForegroundService(intent) else startService(intent)
+            serviceError=null
+        } catch(e:Exception) { serviceError="Сервис: "+(e.message ?: e.javaClass.simpleName) }
+    }
     override fun onStart() {
         super.onStart()
-        running = true
-        if(storageReady) assets.forEach { connect(it) }
+        visible=true
+        if(!runtime.running && prefs.getBoolean("monitoring",true) && storageReady) sendService(TradingService.ACTION_START)
         handler.post(ticker)
+        if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("notificationAsked",false)) {
+            prefs.edit().putBoolean("notificationAsked",true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),101)
+        }
     }
     override fun onStop() {
-        running = false
-        autoEntries = false
-        markets.values.forEach { m ->
-            m.generation++
-            m.book?.cancel(); m.market?.cancel()
-            m.latest=null; m.liveCandle=null; m.marketAt=0
-            m.engine.invalidate(); m.engine.enabled=false
-        }
+        visible=false
         handler.removeCallbacksAndMessages(null)
-        toggle.text = "Включить виртуальные входы"
         super.onStop()
     }
-    override fun onDestroy() {
-        ledger.close()
-        super.onDestroy()
-    }
-    private fun retry(name: String,g: Int,why: String) {
-        val m=markets.getValue(name)
-        if (!running || m.generation != g) return
-        m.generation++
-        m.book?.cancel(); m.market?.cancel()
-        m.latest=null; m.liveCandle=null; m.marketAt=0
-        m.engine.invalidate(); m.status=why+" · переподключение"
-        val next=m.generation
-        handler.postDelayed({ if(running && m.generation==next) connect(name) },3000)
-    }
-    private fun connect(name: String) {
-        val m=markets.getValue(name)
-        val g=++m.generation
-        val stream=name.lowercase(Locale.ROOT)
-        m.status="Загрузка истории"
-        thread {
-            try {
-                val rows=listOf("1m","5m").associateWith { interval ->
-                    val url="https://fapi.binance.com/fapi/v1/klines?symbol="+name+"&interval="+interval+"&limit=250"
-                    client.newCall(Request.Builder().url(url).build()).execute().use { res ->
-                        check(res.isSuccessful) { "HTTP "+res.code }
-                        val arr=JSONArray(res.body!!.string())
-                        val now=System.currentTimeMillis()
-                        (0 until arr.length()).map { arr.getJSONArray(it) }.filter { it.getLong(6)<now }
-                            .map { Candle(it.getLong(0),it.getDouble(4),it.getDouble(5),it.getDouble(1),it.getDouble(2),it.getDouble(3)) }
-                    }
-                }
-                handler.post {
-                    if(!running || m.generation!=g) return@post
-                    m.engine.invalidate()
-                    rows.forEach { (interval,bars) -> bars.forEach { m.engine.candle(interval,it,false) } }
-                    m.status="Ожидание потоков"
-                    m.marketAt=System.currentTimeMillis()
-                    m.book=socket(name,g,true,"wss://fstream.binance.com/public/ws/$stream@bookTicker")
-                    m.market=socket(name,g,false,"wss://fstream.binance.com/market/stream?streams=$stream@kline_1m/$stream@kline_5m")
-                    handler.postDelayed({ if(running && m.generation==g && m.latest==null) retry(name,g,"Нет котировок") },15000)
-                }
-            } catch(e:Exception) { handler.post { retry(name,g,"REST: "+(e.message ?: "ошибка")) } }
-        }
-    }
-    private fun socket(name: String,g: Int,book: Boolean,url: String): WebSocket =
-        client.newWebSocket(Request.Builder().url(url).build(),object: WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket,text: String) {
-                try {
-                    val raw=JSONObject(text)
-                    val obj=raw.optJSONObject("data") ?: raw
-                    if(obj.getString("s")!=name) return
-                    val received=System.currentTimeMillis()
-                    if(book) {
-                        val q=Quote(obj.getDouble("b"),obj.getDouble("a"),obj.optLong("E",received))
-                        handler.post {
-                            val m=markets.getValue(name)
-                            if(running && m.generation==g && q.valid && received-q.time in 0..3000 &&
-                                q.time >= (m.latest?.time ?: 0L)) {
-                                m.latest=q
-                                if(storageReady && (m.engine.position!=null || received-m.marketAt in 0..5000)) {
-                                    try { m.engine.quote(q,System.currentTimeMillis()) }
-                                    catch(e:Exception) {
-                                        storageError="Ошибка записи SQLite: "+(e.message ?: e.javaClass.simpleName)
-                                        autoEntries=false
-                                        markets.values.forEach { it.engine.enabled=false }
-                                        toggle.text="Входы заблокированы"
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        val k=obj.getJSONObject("k")
-                        val candle=Candle(k.getLong("t"),k.getDouble("c"),k.getDouble("v"),k.getDouble("o"),k.getDouble("h"),k.getDouble("l"))
-                        val interval=k.getString("i")
-                        val closed=k.getBoolean("x")
-                        handler.post {
-                            val m=markets.getValue(name)
-                            if(running && m.generation==g && candle.valid) {
-                                m.marketAt=received
-                                if(closed) m.engine.candle(interval,candle,true)
-                                if(interval=="1m") m.liveCandle=if(closed) null else candle
-                            }
-                        }
-                    }
-                } catch(e:Exception) { handler.post { retry(name,g,"Ошибка данных") } }
-            }
-            override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?) {
-                handler.post { retry(name,g,"WebSocket: "+(t.message ?: "ошибка")) }
-            }
-            override fun onClosed(webSocket:WebSocket,code:Int,reason:String) {
-                handler.post { retry(name,g,"Поток закрыт") }
-            }
-        })
 }
