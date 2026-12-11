@@ -89,6 +89,52 @@ class EngineTest {
         eth.quote(Quote(220.0,220.01,now+2),now+2)
         assertNotNull(eth.position)
     }
+    private class MemoryLedger(var snapshot: LedgerSnapshot): LedgerStore {
+        var failClose=false
+        override fun load()=snapshot
+        override fun open(saved: SavedPosition) {
+            snapshot=snapshot.copy(positions=snapshot.positions+saved,usedBars=snapshot.usedBars+(saved.symbol to saved.usedBar))
+        }
+        override fun trail(saved: SavedPosition) {
+            snapshot=snapshot.copy(positions=snapshot.positions.map { if(it.symbol==saved.symbol) saved else it })
+        }
+        override fun close(trade: Trade,balance: Double,usedBar: Long) {
+            check(!failClose)
+            snapshot=snapshot.copy(balance=balance,trades=snapshot.trades+trade,
+                positions=snapshot.positions.filterNot { it.symbol==trade.symbol },
+                usedBars=snapshot.usedBars+(trade.symbol to usedBar))
+        }
+    }
+    @Test fun restoreStopAndSettleExactlyOnce() {
+        val p=Position(Side.LONG,100.0,0.5,Settings(),60_000L,0.001,0.002)
+        val store=MemoryLedger(LedgerSnapshot(100.0,emptyList(),listOf(SavedPosition("BTCUSDT",p,60_000)),mapOf("BTCUSDT" to 60_000L)))
+        fun restore(): Pair<VirtualAccount,Engine> {
+            val a=VirtualAccount().apply { attach(store,setOf("BTCUSDT")) }
+            return a to Engine(a).apply { restore() }
+        }
+        val (a,e)=restore()
+        assertEquals(10.0,a.reserved,1e-10)
+        assertEquals(0.001,e.position!!.stopNet,1e-10)
+        val now=180_000L
+        e.quote(Quote(100.4,100.41,now),now)
+        assertTrue(e.position!!.stopNet>0.001)
+        val (a2,e2)=restore()
+        assertEquals(e.position!!.stopNet,e2.position!!.stopNet,1e-10)
+        store.failClose=true
+        try { e2.quote(Quote(100.1,100.11,now+1),now+1); fail("Expected storage failure") } catch (_: IllegalStateException) {}
+        assertNotNull(e2.position)
+        assertEquals(100.0,a2.balance,1e-10)
+        store.failClose=false
+        e2.quote(Quote(100.1,100.11,now+2),now+2)
+        assertNull(e2.position)
+        val (a3,e3)=restore()
+        assertNull(e3.position)
+        assertEquals(0.0,a3.reserved,1e-10)
+        assertEquals(1,a3.history.size)
+        assertEquals(a2.balance,a3.balance,1e-10)
+        e3.quote(Quote(100.1,100.11,now+3),now+3)
+        assertEquals(1,a3.history.size)
+    }
     @Test fun staleQuoteCannotOpen() {
         val e=Engine()
         e.enabled=true
