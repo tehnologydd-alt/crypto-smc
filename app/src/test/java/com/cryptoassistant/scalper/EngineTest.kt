@@ -174,6 +174,23 @@ class EngineTest {
         assertEquals(100.0,a.balance,1e-10)
         assertTrue(a.cashFlows.isEmpty())
     }
+    @Test fun backupRoundTripKeepsSettingsAndTrailingState() {
+        val settings=Settings(margin=12.0,leverage=3)
+        val position=Position(Side.SHORT,100.0,0.36,settings,60_000L,0.001,0.002)
+        val trade=Trade(Side.LONG,100.0,101.0,2.0,0.1,"TP","ETHUSDT",1000,2000)
+        val snapshot=LedgerSnapshot(152.0,listOf(trade),listOf(SavedPosition("BTCUSDT",position,60_000L)),
+            mapOf("BTCUSDT" to 60_000L),listOf(CashFlow(50.0,3000)))
+        val original=PortableBackup(snapshot,settings,200_000)
+        val restored=BackupCodec.decode(BackupCodec.encode(original),setOf("BTCUSDT","ETHUSDT"))
+        assertEquals(original,restored)
+    }
+    @Test fun backupRejectsInvalidBalanceAndDuplicatePositions() {
+        val symbols=setOf("BTCUSDT")
+        val invalid=LedgerSnapshot(101.0,emptyList(),emptyList(),emptyMap())
+        try { BackupCodec.validate(invalid,symbols); fail("Expected balance mismatch") } catch(_:IllegalArgumentException) {}
+        val p=SavedPosition("BTCUSDT",Position(Side.LONG,100.0,0.5,Settings(),1000L),0L)
+        try { BackupCodec.validate(invalid.copy(balance=100.0,positions=listOf(p,p)),symbols); fail("Expected duplicate rejection") } catch(_:IllegalArgumentException) {}
+    }
     @Test fun staleQuoteCannotOpen() {
         val e=Engine()
         e.enabled=true
