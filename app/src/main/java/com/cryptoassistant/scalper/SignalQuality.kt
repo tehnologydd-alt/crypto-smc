@@ -16,6 +16,7 @@ enum class SignalReason(val label:String) {
     SPREAD("Спред выше лимита"),
     QUOTE_DRIFT("Цена ушла от сигнальной свечи"),
     MARK("Нет актуальной Mark Price / funding"),
+    COST("Издержки исчерпали допустимый SL"),
     MARGIN("Недостаточно свободной маржи"),
     READY("Условия выполнены"),
     ENTERED("Вход выполнен")
