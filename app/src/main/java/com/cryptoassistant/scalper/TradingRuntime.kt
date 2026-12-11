@@ -29,7 +29,7 @@ class TradingRuntime private constructor(private val context: Context) {
     data class MarketState(val engine: Engine,var generation: Int=0,var book: WebSocket?=null,
         var market: WebSocket?=null,var latest: Quote?=null,var marketAt: Long=0,
         var liveCandle: Candle?=null,var status: String="Отключено",var audited:EntryDecision?=null)
-    var markets=assets.associateWith { name -> MarketState(Engine(account).apply { selectSymbol(name) }) }
+    var markets=assets.associateWith { name -> MarketState(Engine(account,realistic=true).apply { selectSymbol(name) }) }
         private set
     private val handler=Handler(Looper.getMainLooper())
     private val client=OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS)
@@ -85,7 +85,7 @@ class TradingRuntime private constructor(private val context: Context) {
             val next=VirtualAccount()
             next.attach(ledger,assets.toSet())
             val nextMarkets=assets.associateWith { name ->
-                MarketState(Engine(next).apply { selectSymbol(name); settings=backup.settings; restore() },generation=seed)
+                MarketState(Engine(next,realistic=true).apply { selectSymbol(name); settings=backup.settings; restore() },generation=seed)
             }
             account=next
             markets=nextMarkets
@@ -167,7 +167,7 @@ class TradingRuntime private constructor(private val context: Context) {
                     m.status="Ожидание потоков"
                     m.marketAt=System.currentTimeMillis()
                     m.book=socket(name,g,true,"wss://fstream.binance.com/public/ws/$stream@bookTicker")
-                    m.market=socket(name,g,false,"wss://fstream.binance.com/market/stream?streams=$stream@kline_1m/$stream@kline_5m")
+                    m.market=socket(name,g,false,"wss://fstream.binance.com/market/stream?streams=$stream@kline_1m/$stream@kline_5m/$stream@markPrice@1s")
                     handler.postDelayed({ if(running && m.generation==g && m.latest==null) retry(name,g,"Нет котировок") },15000)
                 }
             } catch(e:Exception) { handler.post { retry(name,g,"REST: "+(e.message ?: "ошибка")) } }
@@ -220,6 +220,24 @@ class TradingRuntime private constructor(private val context: Context) {
                                         markets.values.forEach { it.engine.enabled=false }
                                         
                                     }
+                                }
+                            }
+                        }
+                    } else if(obj.optString("e")=="markPriceUpdate") {
+                        val tick=MarkTick(obj.getDouble("p"),obj.getDouble("r"),obj.getLong("T"),obj.getLong("E"))
+                        handler.post {
+                            val m=markets.getValue(name)
+                            if(running && m.generation==g && tick.valid) {
+                                try {
+                                    val now=System.currentTimeMillis()
+                                    m.engine.markTick(tick,now)
+                                    val q=m.latest
+                                    if(q!=null && now-q.time in 0..3000 && m.engine.position!=null &&
+                                        m.engine.mark?.let { now-it.time in 0..5000 && m.engine.position?.liquidated(it.price)==true }==true)
+                                        processQuote(name,m,q,now)
+                                } catch(e:Exception) {
+                                    storageError="Ошибка сохранения funding: "+(e.message ?: e.javaClass.simpleName)
+                                    setEntries(false)
                                 }
                             }
                         }
