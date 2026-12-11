@@ -51,6 +51,7 @@ class Series(private val interval: Long) {
     private val bars = mutableListOf<Candle>()
     val lastTime get() = bars.lastOrNull()?.time ?: 0L
     fun clear() = bars.clear()
+    fun recent(limit:Int):List<Candle> = bars.takeLast(limit)
     fun chartPoints(live: Candle? = null, limit: Int = 60): List<ChartPoint> {
         val all = bars.toMutableList()
         if (live != null && live.valid && all.isNotEmpty() && live.time == lastTime + interval) all.add(live)
@@ -192,21 +193,31 @@ class Engine(private val account: VirtualAccount = VirtualAccount()) {
     }
     private var usedBar = 0L
     private var candidate = 0L
+    var lastDecision:EntryDecision?=null
+        private set
+    private var cachedAssessment:SignalAssessment?=null
+    private var assessmentKey:Triple<Long,Long,Settings>?=null
     fun restore() {
         check(position==null)
         val saved=account.restoredPosition(symbol)
         position=saved?.position?.copy()
         usedBar=max(account.restoredBar(symbol),saved?.usedBar ?: 0L)
     }
-    fun invalidate() { m1.clear(); m5.clear(); candidate = 0L }
+    fun invalidate() { m1.clear(); m5.clear(); candidate = 0L; assessmentKey=null; lastDecision=null }
     fun candle(interval: String, c: Candle, live: Boolean) {
         val series = if (interval == "1m") m1 else if (interval == "5m") m5 else return
         if (series.add(c) && live && interval == "1m") candidate = c.time
     }
-    fun signal(): Side? {
-        val d = m1.direction() ?: return null
-        return d.takeIf { m5.direction() == d && m1.volumeOk() }
+    fun assessment():SignalAssessment {
+        val key=Triple(m1.lastTime,m5.lastTime,settings)
+        if(key!=assessmentKey || cachedAssessment==null) {
+            cachedAssessment=SignalQuality.assess(m1,m5,settings)
+            assessmentKey=key
+        }
+        return cachedAssessment!!
     }
+    fun signal(): Side?=assessment().let { if(it.reason==SignalReason.READY) it.side else null }
+    private fun decision(reason:SignalReason,side:Side?=null) { lastDecision=EntryDecision(candidate,reason,side) }
     fun quote(q: Quote, now: Long) {
         if (!q.valid || now-q.time !in 0..3000) return
         val p = position
@@ -226,14 +237,23 @@ class Engine(private val account: VirtualAccount = VirtualAccount()) {
             }
             return
         }
-        if (!enabled || candidate == 0L || candidate <= usedBar || now-(candidate+60_000) !in 0..60_000) return
-        if (now-(m5.lastTime+300_000) !in 0..360_000) return
-        if ((q.ask-q.bid)/q.ask > settings.maxSpread || account.available < settings.margin) return
-        val side = signal() ?: return
-        val entry = q.entry(side)
+        if(!enabled || candidate==0L || candidate<=usedBar) return
+        if(candidate+60_000 != (now/60_000)*60_000 || m5.lastTime+300_000 != (now/300_000)*300_000) {
+            decision(SignalReason.STALE); return
+        }
+        val assessment=assessment()
+        val side=assessment.side
+        if(assessment.reason!=SignalReason.READY || side==null) { decision(assessment.reason,side); return }
+        if((q.ask-q.bid)/q.ask>settings.maxSpread) { decision(SignalReason.SPREAD,side); return }
+        val entry=q.entry(side)
+        val close=m1.recent(1).last().close
+        // Do not chase a quote that has moved far from the confirmed signal.
+        if(abs(entry-close)/close>min(0.0015,settings.target/2)) { decision(SignalReason.QUOTE_DRIFT,side); return }
+        if(account.available<settings.margin) { decision(SignalReason.MARGIN,side); return }
         val next=Position(side,entry,settings.margin*settings.leverage/entry,settings,now)
-        if (!account.openPosition(SavedPosition(symbol,next,candidate))) return
+        if(!account.openPosition(SavedPosition(symbol,next,candidate))) { decision(SignalReason.MARGIN,side); return }
         position=next
-        usedBar = candidate
+        usedBar=candidate
+        decision(SignalReason.ENTERED,side)
     }
 }
