@@ -311,7 +311,7 @@ class MainActivity : Activity() {
         runtimeDetails=field(performance,"",12,muted)
         field(performance,"Расход аккумулятора зависит от сети и Android. Котировки открытых позиций не прореживаются.",11,muted)
         val about=card(); heading(about,"О ПРОГРАММЕ")
-        field(about,"Crypto Assistant · v0.13.0",16,white,true)
+        field(about,"Crypto Assistant · v1.0.0-rc1",16,white,true)
         field(about,"Binance USDⓈ-M · EMA 9 / 21 / 50 · M1 + M5\nТолько виртуальная торговля",13,muted)
         val bar=row().apply { setBackgroundColor(surface); setPadding(dp(3),dp(5),dp(3),dp(5)) }
         root.addView(bar,LinearLayout.LayoutParams(-1,dp(64)))
@@ -711,7 +711,7 @@ class MainActivity : Activity() {
                 field(r,signed(t.net)+" USDT",13,if(t.net>=0) green else red,true)
                 val date=if(t.closedAt>0) java.text.SimpleDateFormat("dd.MM HH:mm",Locale.getDefault()).format(java.util.Date(t.closedAt)) else "—"
                 field(historyList,t.reason+" · "+date+" · Комиссия "+fmt(t.fee),11,muted)
-                field(historyList,"Funding "+fmt(t.funding)+" · Проскальзывание "+fmt(t.slippageCost)+" USDT"+(if(t.fundingIncomplete) " · funding неполный" else "")+(if(t.liquidationAdjustment!=0.0) " · корректировка ликвидации "+fmt(t.liquidationAdjustment) else ""),11,muted)
+                field(historyList,"Funding "+fmt(t.funding)+" · Проскальзывание "+fmt(t.slippageCost)+" USDT"+(if(t.fundingIncomplete) " · funding неполный" else "")+(if(t.liquidationAdjustment!=0.0) " · корректировка изолированной маржи "+fmt(t.liquidationAdjustment) else ""),11,muted)
                 line(historyList)
             }
             allHistoryButton.visibility=if(closed.size>historyLimit) View.VISIBLE else View.GONE
