@@ -7,6 +7,7 @@ enum class EventKind(val label:String,val defaultEnabled:Boolean) {
     BREAK_EVEN("Переход в безубыток",true),
     TRAIL("Перемещение трейлинга",false),
     PROFIT_SL("Прибыльный SL",true),
+    LIQUIDATION("Ликвидация (симуляция)",true),
     ERROR("Ошибка торгового ядра",true)
 }
 data class TradeEvent(val kind:EventKind,val symbol:String,val time:Long,val title:String,val body:String)
@@ -21,5 +22,5 @@ object EventRules {
         return null
     }
     fun close(reason:String,net:Double):EventKind =
-        if(reason=="TP") EventKind.TP else if(net>0) EventKind.PROFIT_SL else EventKind.SL
+        if(reason=="LIQUIDATION") EventKind.LIQUIDATION else if(reason=="TP") EventKind.TP else if(net>0) EventKind.PROFIT_SL else EventKind.SL
 }
