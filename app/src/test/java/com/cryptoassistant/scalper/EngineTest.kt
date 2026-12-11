@@ -279,6 +279,43 @@ class EngineTest {
         assertEquals("LIQUIDATION",account.history.single().reason)
         assertEquals(90.0,account.balance,1e-10)
     }
+    @Test fun cachedEmaRemainsEquivalentAcrossRolloverAndGap() {
+        val series=Series(60_000L)
+        val all=mutableListOf<Candle>()
+        fun reference(period:Int):Double {
+            val bars=all.takeLast(300)
+            var v=bars.first().close
+            bars.drop(1).forEach { v+=2.0/(period+1)*(it.close-v) }
+            return v
+        }
+        for(i in 1..350) {
+            val c=Candle(i*60_000L,100.0+i*0.03+(i%7)*0.01,1.0)
+            all.add(c); series.add(c)
+            if(i>=100) {
+                val a=series.averages()!!
+                assertSame(a,series.averages())
+                assertEquals(reference(9),a.fast,1e-10)
+                assertEquals(reference(21),a.mid,1e-10)
+                assertEquals(reference(50),a.slow,1e-10)
+            }
+        }
+        series.add(Candle(352*60_000L,120.0,1.0))
+        assertFalse(series.ready)
+        assertNull(series.averages())
+        assertEquals(1,series.chartPoints().size)
+    }
+    @Test fun recoveryBackoffAndChartSamplingAreBounded() {
+        assertEquals(2000L,RuntimePolicy.reconnectDelay(0,false))
+        assertEquals(8000L,RuntimePolicy.reconnectDelay(10,true))
+        assertEquals(60000L,RuntimePolicy.reconnectDelay(10,false))
+        val values=(0..5000).map { if(it==1234) -1000.0 else if(it==3201) 9999.0 else it.toDouble() }
+        val sample=RuntimePolicy.chartSample(values)
+        assertTrue(sample.size<=600)
+        assertEquals(values.first(),sample.first(),0.0)
+        assertEquals(values.last(),sample.last(),0.0)
+        assertEquals(-1000.0,sample.minOrNull()!!,0.0)
+        assertEquals(9999.0,sample.maxOrNull()!!,0.0)
+    }
     @Test fun staleQuoteCannotOpen() {
         val e=Engine()
         e.enabled=true
