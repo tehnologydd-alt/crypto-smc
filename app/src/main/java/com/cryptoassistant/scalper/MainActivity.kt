@@ -49,6 +49,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         symbol = prefs.getString("symbol","BTCUSDT").takeIf { it in assets } ?: "BTCUSDT"
         engine.settings = loadSettings()
+        engine.selectSymbol(symbol)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.rgb(13,20,33)
         window.navigationBarColor = Color.rgb(13,20,33)
@@ -113,6 +114,7 @@ class MainActivity : Activity() {
                     engine.enabled = false
                     toggle.text = "Включить виртуальные входы"
                     symbol = assets[index]
+                    engine.selectSymbol(symbol)
                     prefs.edit().putString("symbol",symbol).apply()
                     assetButton.text = symbol + " · Binance USDⓈ-M"
                     retry(generation,"Смена актива")
@@ -152,7 +154,7 @@ class MainActivity : Activity() {
                     render()
                     dialog.dismiss()
                 } catch (_: Exception) {
-                    Toast.makeText(this,"Проверьте маржу, плечо и уровни: цель > активации ≥ дистанции > 0",Toast.LENGTH_LONG).show()
+                    Toast.makeText(this,"Проверьте параметры: цель > активации ≥ дистанции > 0; SL должен превышать комиссии и допустимый спред",Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -184,7 +186,7 @@ class MainActivity : Activity() {
             }
             appendLine("\nЗакрыто: "+engine.history.size)
             appendLine("Комиссии: "+fmt(engine.history.sumOf { it.fee })+" USDT")
-            engine.history.takeLast(5).asReversed().forEach { appendLine(it.side.name+" "+it.reason+" "+fmt(it.net)+" USDT") }
+            engine.history.takeLast(5).asReversed().forEach { appendLine(it.symbol+" "+it.side.name+" "+it.reason+" "+fmt(it.net)+" USDT") }
         }
     }
     override fun onStart() {
