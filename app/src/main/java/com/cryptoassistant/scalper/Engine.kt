@@ -90,15 +90,37 @@ class Series(private val interval: Long) {
         bars.last().volume >= bars.takeLast(21).dropLast(1).map { it.volume }.average()
 }
 
-class Engine {
+// All engines and the shared account are confined to one event thread.
+class VirtualAccount(initialBalance: Double = 100.0) {
+    init { require(initialBalance.isFinite() && initialBalance >= 0) }
+    var balance = initialBalance
+        private set
+    private val reservations = mutableMapOf<String,Double>()
+    private val ledger = mutableListOf<Trade>()
+    val history: List<Trade> get() = ledger
+    val reserved: Double get() = reservations.values.sum()
+    val available: Double get() = (balance-reserved).coerceAtLeast(0.0)
+    fun reserve(symbol: String, margin: Double): Boolean {
+        if (!margin.isFinite() || margin <= 0 || margin > available || symbol in reservations) return false
+        reservations[symbol] = margin
+        return true
+    }
+    fun settle(trade: Trade) {
+        check(trade.symbol in reservations)
+        reservations.remove(trade.symbol)
+        ledger.add(trade)
+        balance += trade.net
+    }
+}
+
+class Engine(private val account: VirtualAccount = VirtualAccount()) {
     val m1 = Series(60_000)
     val m5 = Series(300_000)
     var settings = Settings()
-    var balance = 100.0
-        private set
+    val balance: Double get() = account.balance
     var position: Position? = null
         private set
-    val history = mutableListOf<Trade>()
+    val history: List<Trade> get() = account.history
     var enabled = false
     var symbol = "BTCUSDT"
         private set
@@ -129,8 +151,7 @@ class Engine {
             val reason = p.update(exit)
             if (reason != null) {
                 val net = p.net(exit)
-                history.add(Trade(p.side,p.entry,exit,net,p.settings.fee*(p.entry+exit)*p.quantity,reason,symbol))
-                balance += net
+                account.settle(Trade(p.side,p.entry,exit,net,p.settings.fee*(p.entry+exit)*p.quantity,reason,symbol))
                 position = null
                 usedBar = candidate
             }
@@ -138,9 +159,10 @@ class Engine {
         }
         if (!enabled || candidate == 0L || candidate == usedBar || now-(candidate+60_000) !in 0..60_000) return
         if (now-(m5.lastTime+300_000) !in 0..360_000) return
-        if ((q.ask-q.bid)/q.ask > settings.maxSpread || balance < settings.margin) return
+        if ((q.ask-q.bid)/q.ask > settings.maxSpread || account.available < settings.margin) return
         val side = signal() ?: return
         val entry = q.entry(side)
+        if (!account.reserve(symbol,settings.margin)) return
         position = Position(side,entry,settings.margin*settings.leverage/entry,settings,now)
         usedBar = candidate
     }
