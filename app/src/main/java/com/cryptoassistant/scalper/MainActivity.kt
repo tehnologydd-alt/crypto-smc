@@ -35,6 +35,16 @@ class MainActivity : Activity() {
     private val liveCandle get()=selected.liveCandle
     private val handler=Handler(Looper.getMainLooper())
     private var visible=false
+    private var summaryAccount:VirtualAccount?=null
+    private var summarySize=-1
+    private var summaryFlows=-1
+    private var summaryWins=0
+    private var summaryNet=0.0
+    private var summaryFees=0.0
+    private var summaryEquity:List<Double> = emptyList()
+    private var summaryPlot:List<Double> = emptyList()
+    private var fundingKey:Pair<VirtualAccount,Int>?=null
+    private lateinit var runtimeDetails:TextView
     private lateinit var serviceButton: Button
     private var serviceError: String?=null
     private var symbol = "BTCUSDT"
@@ -297,8 +307,11 @@ class MainActivity : Activity() {
         val model=card(); heading(model,"МОДЕЛЬ ВИРТУАЛЬНОГО ИСПОЛНЕНИЯ")
         field(model,"Проскальзывание 0,01% на сторону · расчётная поддерживающая маржа 0,5% · funding по наблюдаемому переходу периода",12,muted)
         field(model,"Оценка, не точное исполнение Binance. Funding может быть неполным после отключения.",11,muted)
+        val performance=card(); heading(performance,"ДИАГНОСТИКА АВТОНОМНОСТИ")
+        runtimeDetails=field(performance,"",12,muted)
+        field(performance,"Расход аккумулятора зависит от сети и Android. Котировки открытых позиций не прореживаются.",11,muted)
         val about=card(); heading(about,"О ПРОГРАММЕ")
-        field(about,"Crypto Assistant · v0.12.0",16,white,true)
+        field(about,"Crypto Assistant · v0.13.0",16,white,true)
         field(about,"Binance USDⓈ-M · EMA 9 / 21 / 50 · M1 + M5\nТолько виртуальная торговля",13,muted)
         val bar=row().apply { setBackgroundColor(surface); setPadding(dp(3),dp(5),dp(3),dp(5)) }
         root.addView(bar,LinearLayout.LayoutParams(-1,dp(64)))
@@ -533,14 +546,28 @@ class MainActivity : Activity() {
             (if(p.fundingIncomplete || (p.nextFunding>0 && p.nextFunding<=System.currentTimeMillis())) " · неполные данные" else "")+
             "\nПроскальзывание входа: "+fmt(p.entrySlippage)+" USDT"
     }
+    private fun refreshSummary() {
+        val a=account
+        val trades=a.history
+        if(summaryAccount===a && summarySize==trades.size && summaryFlows==a.cashFlows.size) return
+        if(summaryAccount!==a) renderedHistorySize=-1
+        summaryAccount=a; summarySize=trades.size; summaryFlows=a.cashFlows.size
+        summaryWins=trades.count { it.net>0 }
+        summaryNet=trades.sumOf { it.net }
+        summaryFees=trades.sumOf { it.fee }
+        val base=a.balance-summaryNet-a.netFunding
+        summaryEquity=if(storageReady) trades.runningFold(base) { v,t -> v+t.net } else emptyList()
+        summaryPlot=RuntimePolicy.chartSample(summaryEquity)
+    }
     private fun render() {
         val now=System.currentTimeMillis()
         val q=latest; val p=engine.position
         val fresh=q!=null && now-q.time in 0..3000
-        val ready=fresh && engine.m1.averages()!=null && engine.m5.averages()!=null && now-marketAt in 0..5000
+        val ready=fresh && engine.m1.ready && engine.m5.ready && now-marketAt in 0..5000
         val closed=engine.history
-        val wins=closed.count { it.net>0 }
-        val total=closed.sumOf { it.net }
+        refreshSummary()
+        val wins=summaryWins
+        val total=summaryNet
         val count=runtime.activeCount
         (emptyPositions.parent as View).visibility=if(count==0) View.VISIBLE else View.GONE
         val dataReady=runtime.readyCount(now)
@@ -552,11 +579,11 @@ class MainActivity : Activity() {
         metrics[0].text=closed.size.toString()
         metrics[1].text=wins.toString(); metrics[1].setTextColor(green)
         metrics[2].text=if(closed.isEmpty()) "—" else String.format(Locale.US,"%.1f%%",wins*100.0/closed.size)
-        val baseCapital=account.balance-total-account.netFunding
-        val equity=if(storageReady) closed.runningFold(baseCapital) { v,t -> v+t.net } else emptyList()
+        val equity=summaryEquity
         depositButton.isEnabled=storageReady && storageError==null
         withdrawButton.isEnabled=storageReady && storageError==null && account.available>=0.01
-        if(tab==3) {
+        if(tab==3 && fundingKey!=(account to account.cashFlows.size)) {
+            fundingKey=account to account.cashFlows.size
             val flows=account.cashFlows
             fundingSummary.text="Пополнено "+money(flows.filter { it.amount>0 }.sumOf { it.amount })+" USDT\nСнято "+money(-flows.filter { it.amount<0 }.sumOf { it.amount })+" USDT"
             fundingHistory.text=if(flows.isEmpty()) "Операций нет" else flows.takeLast(10).asReversed().joinToString("\n") {
@@ -564,16 +591,16 @@ class MainActivity : Activity() {
                 date+"  ·  "+signed(it.amount)+" USDT"
             }
         }
-        overviewEquity.update(equity,if(total>=0) green else red)
-        stats.text="Позиции "+count+"/"+assets.size+"   ·   Резерв "+money(account.reserved)+" USDT\nСвободно "+money(account.available)+" USDT   ·   Комиссии "+money(closed.sumOf { it.fee })
+        if(tab==0) overviewEquity.update(summaryPlot,if(total>=0) green else red)
+        stats.text="Позиции "+count+"/"+assets.size+"   ·   Резерв "+money(account.reserved)+" USDT\nСвободно "+money(account.available)+" USDT   ·   Комиссии "+money(summaryFees)
         toggle.isEnabled=runtime.running && storageReady && storageError==null
         toggle.text=if(runtime.autoEntries) "Пауза новых входов" else "Включить виртуальные входы"
         serviceButton.text=if(runtime.running) "Остановить мониторинг" else "Запустить мониторинг"
         recent.text=if(closed.isEmpty()) "Нет завершённых сделок" else closed.takeLast(5).asReversed().joinToString("\n") { it.symbol+"  ·  "+it.side.name+"  ·  "+it.reason+"  ·  "+signed(it.net)+" USDT" }
-        markets.forEach { (name,m) ->
+        if(tab==1 || tab==2) markets.forEach { (name,m) ->
             val mq=m.latest; val mp=m.engine.position
             val valid=mq!=null && now-mq.time in 0..3000
-            val marketReady=valid && now-m.marketAt in 0..5000 && m.engine.m1.averages()!=null && m.engine.m5.averages()!=null
+            val marketReady=valid && now-m.marketAt in 0..5000 && m.engine.m1.ready && m.engine.m5.ready
             val rate=if(mp!=null && mq!=null && valid) mp.netRate(mq.exit(mp.side)) else null
             val direction=if(mp!=null) mp.side.name else if(marketReady) m.engine.signal()?.name ?: "НЕТ СИГНАЛА" else "ОЖИДАНИЕ"
             val (signal,value,spark)=radarRows.getValue(name)
@@ -644,11 +671,16 @@ class MainActivity : Activity() {
             progress.progress=if(rate==null) 0 else ((rate/p.settings.target).coerceIn(0.0,1.0)*1000).toInt()
             progressText.text="SL "+fmt(p.stopNet*100)+"%    /    TP +"+fmt(p.settings.target*100)+"%"
         }
+        if(tab==4) {
+            runtimeDetails.text="Котировок получено: "+runtime.receivedQuotes()+"\nПереподключений: "+runtime.reconnectCount()+
+                "\nАктивы с актуальными данными: "+dataReady+"/"+assets.size+
+                "\nREST: до 3 одновременных загрузок\nИстория свечей: до 300 на интервал"
+        }
         val s=engine.settings
         configLabel.text="EMA 9 / 21 / 50 · M1 + M5\nЦель +"+fmt(s.target*100)+"%   ·   SL −"+fmt(s.initialLoss*100)+"%\nБезубыток +"+fmt(s.activation*100)+"%\nДистанция трейлинга "+fmt(s.trailGap*100)+"%\nМаржа "+money(s.margin)+" USDT   ·   ×"+s.leverage+"\nКомиссия "+fmt(s.fee*100)+"%/сторона\nМакс. спред "+fmt(s.maxSpread*100)+"%"
         if(tab==3 && renderedHistorySize!=closed.size) {
             renderedHistorySize=closed.size
-            historyEquity.update(equity,if(total>=0) green else red)
+            historyEquity.update(summaryPlot,if(total>=0) green else red)
             val profit=closed.filter { it.net>0 }.sumOf { it.net }
             val loss=-closed.filter { it.net<0 }.sumOf { it.net }
             var peak=equity.firstOrNull() ?: 0.0; var dd=0.0
