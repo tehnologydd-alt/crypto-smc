@@ -21,18 +21,24 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
-    private val engine = Engine()
+    private val account = VirtualAccount()
+    private val assets = listOf("BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT")
+    private val markets = assets.associateWith { name -> MarketState(Engine(account).apply { selectSymbol(name) }) }
+    private val engine get() = markets.getValue(symbol).engine
+    private val selected get() = markets.getValue(symbol)
+    private var autoEntries = false
+    private data class MarketState(val engine: Engine, var generation: Int = 0, var book: WebSocket? = null,
+        var market: WebSocket? = null, var latest: Quote? = null, var marketAt: Long = 0,
+        var liveCandle: Candle? = null, var status: String = "Отключено")
     private val handler = Handler(Looper.getMainLooper())
     private val client = OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS)
         .readTimeout(15,TimeUnit.SECONDS).pingInterval(30,TimeUnit.SECONDS).build()
-    private var generation = 0
     private var running = false
-    private var quoteSocket: WebSocket? = null
-    private var marketSocket: WebSocket? = null
-    private var latest: Quote? = null
-    private var marketAt = 0L
-    private var status = "Отключено"
-    private val assets = listOf("BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT")
+    private val latest get() = selected.latest
+    private val marketAt get() = selected.marketAt
+    private val status get() = selected.status
+    private val liveCandle get() = selected.liveCandle
+    private val marketRows = mutableMapOf<String,TextView>()
     private var symbol = "BTCUSDT"
     private lateinit var assetButton: Button
     private lateinit var configLabel: TextView
@@ -47,7 +53,6 @@ class MainActivity : Activity() {
     private lateinit var progress: ProgressBar
     private lateinit var stats: TextView
     private lateinit var recent: TextView
-    private var liveCandle: Candle? = null
     private val green = Color.rgb(42,201,154)
     private val red = Color.rgb(247,103,119)
     private val blue = Color.rgb(96,165,250)
@@ -72,7 +77,10 @@ class MainActivity : Activity() {
         override fun run() {
             if (!running) return
             val now = System.currentTimeMillis()
-            if (latest != null && now-latest!!.time > 10_000 || marketAt > 0 && now-marketAt > 15_000) retry(generation,"Нет свежих данных")
+            markets.forEach { (name,m) ->
+                if (m.latest?.let { now-it.time > 10_000 } == true || m.marketAt > 0 && now-m.marketAt > 15_000)
+                    retry(name,m.generation,"Нет свежих данных")
+            }
             render()
             handler.postDelayed(this,250)
         }
@@ -80,8 +88,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         symbol = prefs.getString("symbol","BTCUSDT").takeIf { it in assets } ?: "BTCUSDT"
-        engine.settings = loadSettings()
-        engine.selectSymbol(symbol)
+        val initial = loadSettings()
+        markets.values.forEach { it.engine.settings = initial }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.rgb(13,20,33)
         window.navigationBarColor = Color.rgb(13,20,33)
@@ -110,12 +118,21 @@ class MainActivity : Activity() {
         toggle = Button(this).apply {
             text = "Включить виртуальные входы"
             setOnClickListener {
-                engine.enabled = !engine.enabled
-                text = if (engine.enabled) "Отключить новые входы" else "Включить виртуальные входы"
+                autoEntries = !autoEntries
+                markets.values.forEach { it.engine.enabled = autoEntries }
+                text = if (autoEntries) "Отключить новые входы" else "Включить виртуальные входы"
                 render()
             }
         }
         panel.addView(toggle)
+        val radar=card()
+        field(radar,"РАДАР · 5 АКТИВОВ",12,muted)
+        assets.forEach { name ->
+            marketRows[name]=field(radar,name,14).apply {
+                setPadding(0,dp(10),0,dp(10))
+                setOnClickListener { showAsset(name) }
+            }
+        }
         val market=card()
         dashboard=field(market,"",13,muted)
         chart=MarketChart(this)
@@ -156,25 +173,16 @@ class MainActivity : Activity() {
             .put("activation",s.activation).put("trailGap",s.trailGap).put("maxSpread",s.maxSpread)
         prefs.edit().putString("settings",o.toString()).apply()
     }
+    private fun showAsset(name: String) {
+        symbol=name
+        prefs.edit().putString("symbol",symbol).apply()
+        assetButton.text=symbol+" · Binance USDⓈ-M"
+        render()
+    }
     private fun selectAsset() {
-        if (engine.position != null) {
-            Toast.makeText(this,"Сначала завершите открытую позицию",Toast.LENGTH_SHORT).show()
-            return
-        }
-        AlertDialog.Builder(this).setTitle("Торговая пара")
-            .setSingleChoiceItems(assets.toTypedArray(),assets.indexOf(symbol)) { dialog, index ->
-                if (engine.position != null) { dialog.dismiss(); return@setSingleChoiceItems }
-                if (symbol != assets[index]) {
-                    engine.enabled = false
-                    toggle.text = "Включить виртуальные входы"
-                    symbol = assets[index]
-                    engine.selectSymbol(symbol)
-                    prefs.edit().putString("symbol",symbol).apply()
-                    assetButton.text = symbol + " · Binance USDⓈ-M"
-                    retry(generation,"Смена актива")
-                    render()
-                }
-                dialog.dismiss()
+        AlertDialog.Builder(this).setTitle("График торговой пары")
+            .setSingleChoiceItems(assets.toTypedArray(),assets.indexOf(symbol)) { dialog,index ->
+                showAsset(assets[index]); dialog.dismiss()
             }.setNegativeButton("Отмена",null).show()
     }
     private fun editSettings() {
@@ -203,7 +211,7 @@ class MainActivity : Activity() {
                     require(v.all { it.isFinite() } && v[1] == v[1].toInt().toDouble())
                     require(v[0] <= engine.balance)
                     val next = Settings(v[0],v[1].toInt(),v[2]/100,v[3]/100,v[4]/100,v[5]/100,v[6]/100,v[7]/100)
-                    engine.settings = next
+                    markets.values.forEach { it.engine.settings = next }
                     saveSettings(next)
                     render()
                     dialog.dismiss()
@@ -221,14 +229,28 @@ class MainActivity : Activity() {
         val fresh = q != null && System.currentTimeMillis()-q.time in 0..3000
         val ready = fresh && engine.m1.averages()!=null && engine.m5.averages()!=null && System.currentTimeMillis()-marketAt in 0..5000
         val pnl = if (p!=null && q!=null && fresh) fmt(p.net(q.exit(p.side))) else "—"
-        assetButton.isEnabled = p == null
+        assetButton.isEnabled = true
         val s = engine.settings
         configLabel.text = "EMA 9 / 21 / 50 · M1 + M5\nЦель "+fmt(s.target*100)+"% · SL −"+fmt(s.initialLoss*100)+"%\nБезубыток "+fmt(s.activation*100)+"% · отступ "+fmt(s.trailGap*100)+"%\nМаржа "+fmt(s.margin)+" USDT · ×"+s.leverage+" · комиссия "+fmt(s.fee*100)+"%/сторона\nНастройки применяются к новым позициям. Сессия только на открытом экране."
         val closed=engine.history
         val wins=closed.count { it.net>0 }
+        val now=System.currentTimeMillis()
+        val active=markets.values.count { it.engine.position!=null }
+        markets.forEach { (name,m) ->
+            val mq=m.latest
+            val mp=m.engine.position
+            val valid=mq!=null && now-mq.time in 0..3000
+            val marketReady=valid && now-m.marketAt in 0..5000 && m.engine.m1.averages()!=null && m.engine.m5.averages()!=null
+            val direction=if(marketReady) m.engine.signal()?.name ?: "НЕТ СИГНАЛА" else "ОЖИДАНИЕ"
+            val pnlText=if(mp!=null && mq!=null && valid) fmt(mp.net(mq.exit(mp.side)))+" USDT" else "—"
+            marketRows.getValue(name).apply {
+                text=(if(name==symbol) "▸ " else "")+name+"  ·  "+(if(mp!=null) mp.side.name+"  "+pnlText else direction)
+                setTextColor(if(name==symbol) blue else if(mp!=null && mq!=null && valid) { if(mp.net(mq.exit(mp.side))>=0) green else red } else muted)
+            }
+        }
         recent.text=if(closed.isEmpty()) "Нет завершённых сделок" else closed.takeLast(5).asReversed().joinToString("\n") { it.symbol+" · "+it.side.name+" · "+it.reason+" · "+fmt(it.net)+" USDT" }
         accountValue.text=String.format(Locale.US,"%.2f USDT",engine.balance)
-        stats.text="Сделки: "+closed.size+"  ·  Win: "+(if(closed.isEmpty()) "—" else String.format(Locale.US,"%.1f%%",100.0*wins/closed.size))+"\nЧистый итог: "+fmt(closed.sumOf { it.net })+" USDT  ·  Комиссии: "+fmt(closed.sumOf { it.fee })
+        stats.text="Сделки: "+closed.size+"  ·  Win: "+(if(closed.isEmpty()) "—" else String.format(Locale.US,"%.1f%%",100.0*wins/closed.size))+"\nЧистый итог: "+fmt(closed.sumOf { it.net })+" USDT  ·  Комиссии: "+fmt(closed.sumOf { it.fee })+"\nПозиции: "+active+" / "+assets.size+"  ·  Резерв: "+fmt(account.reserved)+"\nСвободная маржа: "+fmt(account.available)+" USDT"
         dashboard.text=buildString {
             appendLine(if (ready) "● Данные актуальны" else "○ "+status)
             appendLine("Bid / Ask: "+(if (fresh && q!=null) fmt(q.bid)+" / "+fmt(q.ask) else "—"))
@@ -252,91 +274,101 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         running = true
-        connect()
+        assets.forEach { connect(it) }
         handler.post(ticker)
     }
     override fun onStop() {
         running = false
-        generation++
-        quoteSocket?.cancel(); marketSocket?.cancel()
+        autoEntries = false
+        markets.values.forEach { m ->
+            m.generation++
+            m.book?.cancel(); m.market?.cancel()
+            m.latest=null; m.liveCandle=null; m.marketAt=0
+            m.engine.invalidate(); m.engine.enabled=false
+        }
         handler.removeCallbacksAndMessages(null)
-        latest = null; liveCandle = null; marketAt = 0; engine.invalidate(); engine.enabled = false
         toggle.text = "Включить виртуальные входы"
         super.onStop()
     }
-    private fun retry(g: Int, why: String) {
-        if (!running || generation != g) return
-        generation++
-        quoteSocket?.cancel(); marketSocket?.cancel()
-        latest = null; liveCandle = null; marketAt = 0; engine.invalidate(); status = why + " · переподключение"
-        val next = generation
-        handler.postDelayed({ if (running && generation==next) connect() },3000)
+    private fun retry(name: String,g: Int,why: String) {
+        val m=markets.getValue(name)
+        if (!running || m.generation != g) return
+        m.generation++
+        m.book?.cancel(); m.market?.cancel()
+        m.latest=null; m.liveCandle=null; m.marketAt=0
+        m.engine.invalidate(); m.status=why+" · переподключение"
+        val next=m.generation
+        handler.postDelayed({ if(running && m.generation==next) connect(name) },3000)
     }
-    private fun connect() {
-        val g = ++generation
-        val selected = symbol
-        val stream = selected.lowercase(Locale.ROOT)
-        status = "Загрузка истории"
+    private fun connect(name: String) {
+        val m=markets.getValue(name)
+        val g=++m.generation
+        val stream=name.lowercase(Locale.ROOT)
+        m.status="Загрузка истории"
         thread {
             try {
-                val rows = listOf("1m","5m").associateWith { interval ->
-                    val url = "https://fapi.binance.com/fapi/v1/klines?symbol="+selected+"&interval="+interval+"&limit=250"
+                val rows=listOf("1m","5m").associateWith { interval ->
+                    val url="https://fapi.binance.com/fapi/v1/klines?symbol="+name+"&interval="+interval+"&limit=250"
                     client.newCall(Request.Builder().url(url).build()).execute().use { res ->
                         check(res.isSuccessful) { "HTTP "+res.code }
-                        val arr = JSONArray(res.body!!.string())
-                        val now = System.currentTimeMillis()
+                        val arr=JSONArray(res.body!!.string())
+                        val now=System.currentTimeMillis()
                         (0 until arr.length()).map { arr.getJSONArray(it) }.filter { it.getLong(6)<now }
                             .map { Candle(it.getLong(0),it.getDouble(4),it.getDouble(5),it.getDouble(1),it.getDouble(2),it.getDouble(3)) }
                     }
                 }
                 handler.post {
-                    if (!running || generation!=g) return@post
-                    engine.invalidate()
-                    rows.forEach { (interval,bars) -> bars.forEach { engine.candle(interval,it,false) } }
-                    status = "Ожидание потоков"
-                    marketAt = System.currentTimeMillis()
-                    quoteSocket = socket(g,true,"wss://fstream.binance.com/public/ws/$stream@bookTicker")
-                    marketSocket = socket(g,false,"wss://fstream.binance.com/market/stream?streams=$stream@kline_1m/$stream@kline_5m")
-                    handler.postDelayed({ if (running && generation==g && latest==null) retry(g,"Нет котировок") },15000)
+                    if(!running || m.generation!=g) return@post
+                    m.engine.invalidate()
+                    rows.forEach { (interval,bars) -> bars.forEach { m.engine.candle(interval,it,false) } }
+                    m.status="Ожидание потоков"
+                    m.marketAt=System.currentTimeMillis()
+                    m.book=socket(name,g,true,"wss://fstream.binance.com/public/ws/$stream@bookTicker")
+                    m.market=socket(name,g,false,"wss://fstream.binance.com/market/stream?streams=$stream@kline_1m/$stream@kline_5m")
+                    handler.postDelayed({ if(running && m.generation==g && m.latest==null) retry(name,g,"Нет котировок") },15000)
                 }
-            } catch (e: Exception) { handler.post { retry(g,"REST: "+(e.message ?: "ошибка")) } }
+            } catch(e:Exception) { handler.post { retry(name,g,"REST: "+(e.message ?: "ошибка")) } }
         }
     }
-    private fun socket(g: Int, book: Boolean, url: String): WebSocket =
+    private fun socket(name: String,g: Int,book: Boolean,url: String): WebSocket =
         client.newWebSocket(Request.Builder().url(url).build(),object: WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) {
+            override fun onMessage(webSocket: WebSocket,text: String) {
                 try {
-                    val raw = JSONObject(text)
-                    val obj = raw.optJSONObject("data") ?: raw
-                    val received = System.currentTimeMillis()
-                    if (book) {
-                        val q = Quote(obj.getDouble("b"),obj.getDouble("a"),obj.optLong("E",received))
+                    val raw=JSONObject(text)
+                    val obj=raw.optJSONObject("data") ?: raw
+                    if(obj.getString("s")!=name) return
+                    val received=System.currentTimeMillis()
+                    if(book) {
+                        val q=Quote(obj.getDouble("b"),obj.getDouble("a"),obj.optLong("E",received))
                         handler.post {
-                            if (running && generation==g && q.valid && received-q.time in 0..3000) {
-                                latest = q
-                                if (engine.position!=null || received-marketAt in 0..5000) engine.quote(q,System.currentTimeMillis())
+                            val m=markets.getValue(name)
+                            if(running && m.generation==g && q.valid && received-q.time in 0..3000 &&
+                                q.time >= (m.latest?.time ?: 0L)) {
+                                m.latest=q
+                                if(m.engine.position!=null || received-m.marketAt in 0..5000) m.engine.quote(q,System.currentTimeMillis())
                             }
                         }
                     } else {
-                        val k = obj.getJSONObject("k")
-                        val c = Candle(k.getLong("t"),k.getDouble("c"),k.getDouble("v"),k.getDouble("o"),k.getDouble("h"),k.getDouble("l"))
-                        val interval = k.getString("i")
-                        val closed = k.getBoolean("x")
+                        val k=obj.getJSONObject("k")
+                        val candle=Candle(k.getLong("t"),k.getDouble("c"),k.getDouble("v"),k.getDouble("o"),k.getDouble("h"),k.getDouble("l"))
+                        val interval=k.getString("i")
+                        val closed=k.getBoolean("x")
                         handler.post {
-                            if (running && generation==g) {
-                                marketAt = received
-                                if (closed) engine.candle(interval,c,true)
-                                if(interval=="1m" && c.valid) liveCandle=if(closed) null else c
+                            val m=markets.getValue(name)
+                            if(running && m.generation==g && candle.valid) {
+                                m.marketAt=received
+                                if(closed) m.engine.candle(interval,candle,true)
+                                if(interval=="1m") m.liveCandle=if(closed) null else candle
                             }
                         }
                     }
-                } catch (e: Exception) { handler.post { retry(g,"Ошибка данных") } }
+                } catch(e:Exception) { handler.post { retry(name,g,"Ошибка данных") } }
             }
-            override fun onFailure(webSocket: WebSocket,t: Throwable,response: Response?) {
-                handler.post { retry(g,"WebSocket: "+(t.message ?: "ошибка")) }
+            override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?) {
+                handler.post { retry(name,g,"WebSocket: "+(t.message ?: "ошибка")) }
             }
-            override fun onClosed(webSocket: WebSocket,code: Int,reason: String) {
-                handler.post { retry(g,"Поток закрыт") }
+            override fun onClosed(webSocket:WebSocket,code:Int,reason:String) {
+                handler.post { retry(name,g,"Поток закрыт") }
             }
         })
 }
