@@ -328,6 +328,28 @@ class EngineTest {
         assertEquals(90.0,a.balance,1e-10)
         assertTrue(t.liquidationAdjustment>0)
     }
+    @Test fun multiplexRoutesAndPayloadsAreSeparated() {
+        val symbols=listOf("BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT")
+        val book=BinanceStreams.url(symbols,FeedGroup.BOOK)
+        val market=BinanceStreams.url(symbols,FeedGroup.MARKET)
+        assertTrue(book.startsWith("wss://fstream.binance.com/public/stream?streams="))
+        assertTrue(market.startsWith("wss://fstream.binance.com/market/stream?streams="))
+        assertEquals(5,BinanceStreams.topics(symbols,FeedGroup.BOOK).size)
+        assertEquals(15,BinanceStreams.topics(symbols,FeedGroup.MARKET).size)
+        assertFalse(book.contains("markPrice"))
+        assertFalse(market.contains("bookTicker"))
+        assertEquals("BTCUSDT",BinanceStreams.payload("""{"stream":"btcusdt@bookTicker","data":{"s":"BTCUSDT","st":1,"b":"100","a":"101"}}""")!!.getString("s"))
+        assertNull(BinanceStreams.payload("""{"result":null,"id":1}"""))
+        assertNull(BinanceStreams.payload("""{"s":"BTCUSDT","st":2}"""))
+    }
+    @Test fun candleReloadDoesNotEraseFundingMark() {
+        val e=Engine()
+        e.markTick(MarkTick(100.0,0.001,20000L,10000L),10000L)
+        e.reloadCandles()
+        assertNotNull(e.mark)
+        e.invalidate()
+        assertNull(e.mark)
+    }
     @Test fun staleQuoteCannotOpen() {
         val e=Engine()
         e.enabled=true
