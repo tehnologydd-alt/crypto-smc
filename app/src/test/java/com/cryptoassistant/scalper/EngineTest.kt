@@ -53,6 +53,42 @@ class EngineTest {
         assertFalse(s.add(Candle(60_000,100.0,1.0,99.0,98.0,97.0)))
         assertTrue(s.chartPoints().isEmpty())
     }
+    @Test fun sharedMarginCannotBeReservedTwice() {
+        val a=VirtualAccount(100.0)
+        assertTrue(a.reserve("BTCUSDT",60.0))
+        assertFalse(a.reserve("BTCUSDT",10.0))
+        assertFalse(a.reserve("ETHUSDT",50.0))
+        assertTrue(a.reserve("ETHUSDT",40.0))
+        assertEquals(0.0,a.available,1e-10)
+        a.settle(Trade(Side.LONG,100.0,101.0,2.0,0.1,"TP","BTCUSDT"))
+        assertEquals(102.0,a.balance,1e-10)
+        assertEquals(40.0,a.reserved,1e-10)
+        assertEquals(62.0,a.available,1e-10)
+        assertEquals("BTCUSDT",a.history.single().symbol)
+    }
+    @Test fun simultaneousEnginesUseOneAccount() {
+        val a=VirtualAccount(15.0)
+        val btc=Engine(a)
+        val eth=Engine(a).apply { selectSymbol("ETHUSDT") }
+        val now=36_000_000L
+        for(e in listOf(btc,eth)) {
+            e.enabled=true
+            for(i in 1..120) e.candle("1m",Candle(now-(121-i)*60_000L,100.0+i,1.0),i==120)
+            for(i in 1..120) e.candle("5m",Candle(now-(121-i)*300_000L,100.0+i,1.0),false)
+        }
+        btc.quote(Quote(220.0,220.01,now),now)
+        eth.quote(Quote(220.0,220.01,now),now)
+        assertNotNull(btc.position)
+        assertNull(eth.position)
+        assertEquals(10.0,a.reserved,1e-10)
+        btc.enabled=false
+        btc.quote(Quote(222.0,222.01,now+1),now+1)
+        assertNull(btc.position)
+        assertEquals(0.0,a.reserved,1e-10)
+        assertEquals(1,eth.history.size)
+        eth.quote(Quote(220.0,220.01,now+2),now+2)
+        assertNotNull(eth.position)
+    }
     @Test fun staleQuoteCannotOpen() {
         val e=Engine()
         e.enabled=true
