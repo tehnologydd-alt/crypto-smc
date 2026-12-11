@@ -7,6 +7,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.content.res.ColorStateList
+import android.view.View
+import android.view.Gravity
 import android.view.WindowManager
 import android.widget.*
 import okhttp3.*
@@ -35,6 +39,33 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("scalper-settings",MODE_PRIVATE) }
     private lateinit var panel: LinearLayout
     private lateinit var dashboard: TextView
+    private lateinit var chart: MarketChart
+    private lateinit var accountValue: TextView
+    private lateinit var positionValue: TextView
+    private lateinit var positionInfo: TextView
+    private lateinit var progressText: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var stats: TextView
+    private var liveCandle: Candle? = null
+    private val green = Color.rgb(42,201,154)
+    private val red = Color.rgb(247,103,119)
+    private val blue = Color.rgb(96,165,250)
+    private val muted = Color.rgb(148,163,184)
+    private fun dp(v: Int) = (v*resources.displayMetrics.density+0.5f).toInt()
+    private fun rounded(color: Int, radius: Int=16) = GradientDrawable().apply {
+        setColor(color); cornerRadius=dp(radius).toFloat()
+    }
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation=LinearLayout.VERTICAL
+        background=rounded(Color.rgb(22,34,50))
+        setPadding(dp(14),dp(12),dp(14),dp(12))
+        panel.addView(this,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
+    }
+    private fun field(parent: LinearLayout, value: String, size: Int, color: Int=Color.WHITE): TextView =
+        TextView(this).apply {
+            text=value; textSize=size.toFloat(); setTextColor(color)
+            setPadding(0,dp(3),0,dp(3)); parent.addView(this)
+        }
     private lateinit var toggle: Button
     private val ticker = object : Runnable {
         override fun run() {
@@ -55,13 +86,17 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.rgb(13,20,33)
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32,48,32,32)
+            setPadding(dp(16),dp(12),dp(16),dp(20))
             setBackgroundColor(Color.rgb(13,20,33))
         }
-        val scroll = ScrollView(this).apply { addView(panel) }
+        val scroll = ScrollView(this).apply { fitsSystemWindows=true; fillViewport=true; addView(panel) }
         setContentView(scroll)
         label("CRYPTO ASSISTANT",26)
-        label("MA SCALPER  /  VIRTUAL",14)
+        label("MA SCALPER  /  VIRTUAL",12).setTextColor(blue)
+        val account=card()
+        field(account,"ВИРТУАЛЬНЫЙ БАЛАНС",12,muted)
+        accountValue=field(account,"—",30)
+        stats=field(account,"",13,muted)
         assetButton = Button(this).apply {
             text = symbol + " · Binance USDⓈ-M"
             setOnClickListener { selectAsset() }
@@ -80,8 +115,23 @@ class MainActivity : Activity() {
             }
         }
         panel.addView(toggle)
-        dashboard = label("",18)
-        configLabel = label("",14)
+        val market=card()
+        dashboard=field(market,"",13,muted)
+        chart=MarketChart(this)
+        market.addView(chart,LinearLayout.LayoutParams(-1,dp(310)))
+        val positionCard=card()
+        field(positionCard,"АКТИВНАЯ ПОЗИЦИЯ",12,muted)
+        positionValue=field(positionCard,"—",25)
+        positionInfo=field(positionCard,"",14)
+        progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
+            max=1000; progressTintList=ColorStateList.valueOf(green)
+            progressBackgroundTintList=ColorStateList.valueOf(Color.rgb(50,65,82))
+        }
+        positionCard.addView(progress,LinearLayout.LayoutParams(-1,dp(12)))
+        progressText=field(positionCard,"",12,muted)
+        val config=card()
+        field(config,"ПАРАМЕТРЫ НОВЫХ СДЕЛОК",12,muted)
+        configLabel=field(config,"",13,muted)
         render()
     }
     private fun label(value: String, size: Int): TextView = TextView(this).apply {
@@ -170,23 +220,28 @@ class MainActivity : Activity() {
         assetButton.isEnabled = p == null
         val s = engine.settings
         configLabel.text = "EMA 9 / 21 / 50 · M1 + M5\nЦель "+fmt(s.target*100)+"% · SL −"+fmt(s.initialLoss*100)+"%\nБезубыток "+fmt(s.activation*100)+"% · отступ "+fmt(s.trailGap*100)+"%\nМаржа "+fmt(s.margin)+" USDT · ×"+s.leverage+" · комиссия "+fmt(s.fee*100)+"%/сторона\nНастройки применяются к новым позициям. Сессия только на открытом экране."
-        dashboard.text = buildString {
+        val closed=engine.history
+        val wins=closed.count { it.net>0 }
+        accountValue.text=String.format(Locale.US,"%.2f USDT",engine.balance)
+        stats.text="Сделки: "+closed.size+"  ·  Win: "+(if(closed.isEmpty()) "—" else String.format(Locale.US,"%.1f%%",100.0*wins/closed.size))+"\nЧистый итог: "+fmt(closed.sumOf { it.net })+" USDT  ·  Комиссии: "+fmt(closed.sumOf { it.fee })
+        dashboard.text=buildString {
             appendLine(if (ready) "● Данные актуальны" else "○ "+status)
-            appendLine("\nБаланс: "+fmt(engine.balance)+" USDT")
             appendLine("Bid / Ask: "+(if (fresh && q!=null) fmt(q.bid)+" / "+fmt(q.ask) else "—"))
-            val a = engine.m1.averages()
-            appendLine("EMA M1: "+(a?.let { fmt(it.fast)+" / "+fmt(it.mid)+" / "+fmt(it.slow) } ?: "прогрев"))
-            appendLine("Сигнал: "+(if (ready) engine.signal()?.name ?: "НЕТ" else "ОЖИДАНИЕ"))
-            appendLine("\nПозиция: "+(p?.side?.name ?: "НЕТ"))
-            if (p!=null) {
-                appendLine("Вход: "+fmt(p.entry))
-                appendLine("Чистый PnL: "+pnl+" USDT")
-                appendLine("SL: "+fmt(p.stopPrice())+" ("+fmt(p.stopNet*100)+"%)")
-                appendLine("TP: "+fmt(p.targetPrice()))
-            }
-            appendLine("\nЗакрыто: "+engine.history.size)
-            appendLine("Комиссии: "+fmt(engine.history.sumOf { it.fee })+" USDT")
-            engine.history.takeLast(5).asReversed().forEach { appendLine(it.symbol+" "+it.side.name+" "+it.reason+" "+fmt(it.net)+" USDT") }
+            append("Сигнал: "+(if(ready) engine.signal()?.name ?: "НЕТ" else "ОЖИДАНИЕ"))
+        }
+        chart.update(symbol,engine.m1.chartPoints(if(ready) liveCandle else null),q,p,fresh)
+        if(p==null) {
+            positionValue.text="Нет позиции"; positionValue.setTextColor(muted)
+            positionInfo.text=if(engine.enabled) "Поиск точки входа" else "Автоматические входы отключены"
+            progress.progress=0; progress.visibility=View.GONE; progressText.text=""
+        } else {
+            val rate=if(q!=null && fresh) p.netRate(q.exit(p.side)) else null
+            positionValue.text=p.side.name+"  "+(if(rate==null) "—" else fmt(rate*100)+"%")
+            positionValue.setTextColor(if(rate==null) muted else if(rate>=0) green else red)
+            positionInfo.text="Чистый PnL: "+pnl+" USDT\nВход: "+fmt(p.entry)+"  ·  ×"+p.settings.leverage+"\nSL: "+fmt(p.stopPrice())+" ("+fmt(p.stopNet*100)+"%)\nTP: "+fmt(p.targetPrice())+"  ·  Маржа: "+fmt(p.settings.margin)+" USDT"
+            progress.visibility=View.VISIBLE
+            progress.progress=if(rate==null) 0 else ((rate/p.settings.target).coerceIn(0.0,1.0)*1000).toInt()
+            progressText.text=if(rate==null) "Нет свежей цены" else "Цель "+fmt(p.settings.target*100)+"%  ·  "+(if(p.stopNet>=0) "Прибыль под защитой SL" else "Начальная защита")
         }
     }
     override fun onStart() {
@@ -200,7 +255,7 @@ class MainActivity : Activity() {
         generation++
         quoteSocket?.cancel(); marketSocket?.cancel()
         handler.removeCallbacksAndMessages(null)
-        latest = null; marketAt = 0; engine.invalidate(); engine.enabled = false
+        latest = null; liveCandle = null; marketAt = 0; engine.invalidate(); engine.enabled = false
         toggle.text = "Включить виртуальные входы"
         super.onStop()
     }
@@ -208,7 +263,7 @@ class MainActivity : Activity() {
         if (!running || generation != g) return
         generation++
         quoteSocket?.cancel(); marketSocket?.cancel()
-        latest = null; marketAt = 0; engine.invalidate(); status = why + " · переподключение"
+        latest = null; liveCandle = null; marketAt = 0; engine.invalidate(); status = why + " · переподключение"
         val next = generation
         handler.postDelayed({ if (running && generation==next) connect() },3000)
     }
@@ -226,7 +281,7 @@ class MainActivity : Activity() {
                         val arr = JSONArray(res.body!!.string())
                         val now = System.currentTimeMillis()
                         (0 until arr.length()).map { arr.getJSONArray(it) }.filter { it.getLong(6)<now }
-                            .map { Candle(it.getLong(0),it.getDouble(4),it.getDouble(5)) }
+                            .map { Candle(it.getLong(0),it.getDouble(4),it.getDouble(5),it.getDouble(1),it.getDouble(2),it.getDouble(3)) }
                     }
                 }
                 handler.post {
@@ -259,13 +314,14 @@ class MainActivity : Activity() {
                         }
                     } else {
                         val k = obj.getJSONObject("k")
-                        val c = Candle(k.getLong("t"),k.getDouble("c"),k.getDouble("v"))
+                        val c = Candle(k.getLong("t"),k.getDouble("c"),k.getDouble("v"),k.getDouble("o"),k.getDouble("h"),k.getDouble("l"))
                         val interval = k.getString("i")
                         val closed = k.getBoolean("x")
                         handler.post {
                             if (running && generation==g) {
                                 marketAt = received
                                 if (closed) engine.candle(interval,c,true)
+                                if(interval=="1m" && c.valid) liveCandle=if(closed) null else c
                             }
                         }
                     }
