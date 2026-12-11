@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
 
-class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"scalper-ledger.db",null,2), LedgerStore {
+class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"scalper-ledger.db",null,3), LedgerStore {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.execSQL("PRAGMA synchronous=FULL")
@@ -18,13 +18,45 @@ class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"
         db.execSQL("CREATE TABLE used_bars (symbol TEXT PRIMARY KEY, bar INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE trades (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, side TEXT NOT NULL, entry REAL NOT NULL, exit REAL NOT NULL, net REAL NOT NULL, fee REAL NOT NULL, reason TEXT NOT NULL, opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL)")
         createCashFlows(db)
+        createMetadata(db)
     }
     override fun onUpgrade(db: SQLiteDatabase,oldVersion: Int,newVersion: Int) {
-        if(oldVersion==1 && newVersion==2) createCashFlows(db)
-        else error("Unsupported ledger migration: "+oldVersion+" -> "+newVersion)
+        require(oldVersion in 1..2 && newVersion==3)
+        if(oldVersion==1) createCashFlows(db)
+        createMetadata(db)
     }
     private fun createCashFlows(db:SQLiteDatabase) {
         db.execSQL("CREATE TABLE cash_flows (id INTEGER PRIMARY KEY AUTOINCREMENT, amount REAL NOT NULL, time INTEGER NOT NULL)")
+    }
+    private fun createMetadata(db:SQLiteDatabase) {
+        db.execSQL("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    }
+    fun loadSettings(): Settings? = readableDatabase.rawQuery("SELECT value FROM metadata WHERE key='settings'",null).use {
+        if(it.moveToFirst()) BackupCodec.settings(JSONObject(it.getString(0))) else null
+    }
+    private fun putSettings(db:SQLiteDatabase,s:Settings) {
+        check(db.insertWithOnConflict("metadata",null,ContentValues().apply {
+            put("key","settings"); put("value",BackupCodec.settingsJson(s).toString())
+        },SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+    }
+    fun saveSettings(s:Settings)=transaction { putSettings(it,s) }
+    fun replaceFromBackup(snapshot:LedgerSnapshot,settings:Settings)=transaction { db ->
+        db.delete("positions",null,null)
+        db.delete("used_bars",null,null)
+        db.delete("trades",null,null)
+        db.delete("cash_flows",null,null)
+        check(db.update("account",ContentValues().apply { put("balance",snapshot.balance) },"id=1",null)==1)
+        snapshot.positions.forEach { saved ->
+            db.insertOrThrow("positions",null,ContentValues().apply {
+                put("symbol",saved.symbol); put("payload",encode(saved.position)); put("used_bar",saved.usedBar)
+            })
+        }
+        snapshot.usedBars.forEach { (symbol,bar) -> writeBar(db,symbol,bar) }
+        snapshot.trades.forEach { trade -> insertTrade(db,trade) }
+        snapshot.cashFlows.forEach { flow ->
+            db.insertOrThrow("cash_flows",null,ContentValues().apply { put("amount",flow.amount); put("time",flow.time) })
+        }
+        putSettings(db,settings)
     }
     private fun encode(p: Position): String {
         val s=p.settings
@@ -84,14 +116,17 @@ class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"
         val v=ContentValues().apply { put("payload",encode(saved.position)) }
         check(db.update("positions",v,"symbol=?",arrayOf(saved.symbol))==1)
     }
-    override fun close(trade: Trade,balance: Double,usedBar: Long) = transaction { db ->
-        check(db.delete("positions","symbol=?",arrayOf(trade.symbol))==1)
+    private fun insertTrade(db:SQLiteDatabase,trade:Trade) {
         val t=ContentValues().apply {
             put("symbol",trade.symbol); put("side",trade.side.name); put("entry",trade.entry); put("exit",trade.exit)
             put("net",trade.net); put("fee",trade.fee); put("reason",trade.reason)
             put("opened_at",trade.openedAt); put("closed_at",trade.closedAt)
         }
         db.insertOrThrow("trades",null,t)
+    }
+    override fun close(trade: Trade,balance: Double,usedBar: Long) = transaction { db ->
+        check(db.delete("positions","symbol=?",arrayOf(trade.symbol))==1)
+        insertTrade(db,trade)
         check(db.update("account",ContentValues().apply { put("balance",balance) },"id=1",null)==1)
         writeBar(db,trade.symbol,usedBar)
     }
