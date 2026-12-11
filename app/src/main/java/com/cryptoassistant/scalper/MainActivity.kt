@@ -1,6 +1,8 @@
 package com.cryptoassistant.scalper
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.text.InputType
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -26,6 +28,11 @@ class MainActivity : Activity() {
     private var latest: Quote? = null
     private var marketAt = 0L
     private var status = "Отключено"
+    private val assets = listOf("BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT")
+    private var symbol = "BTCUSDT"
+    private lateinit var assetButton: Button
+    private lateinit var configLabel: TextView
+    private val prefs by lazy { getSharedPreferences("scalper-settings",MODE_PRIVATE) }
     private lateinit var panel: LinearLayout
     private lateinit var dashboard: TextView
     private lateinit var toggle: Button
@@ -40,6 +47,8 @@ class MainActivity : Activity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        symbol = prefs.getString("symbol","BTCUSDT").takeIf { it in assets } ?: "BTCUSDT"
+        engine.settings = loadSettings()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.rgb(13,20,33)
         window.navigationBarColor = Color.rgb(13,20,33)
@@ -52,7 +61,15 @@ class MainActivity : Activity() {
         setContentView(scroll)
         label("CRYPTO ASSISTANT",26)
         label("MA SCALPER  /  VIRTUAL",14)
-        label("BTCUSDT · Binance USDⓈ-M",16)
+        assetButton = Button(this).apply {
+            text = symbol + " · Binance USDⓈ-M"
+            setOnClickListener { selectAsset() }
+        }
+        panel.addView(assetButton)
+        panel.addView(Button(this).apply {
+            text = "Настройки скальпера"
+            setOnClickListener { editSettings() }
+        })
         toggle = Button(this).apply {
             text = "Включить виртуальные входы"
             setOnClickListener {
@@ -63,12 +80,83 @@ class MainActivity : Activity() {
         }
         panel.addView(toggle)
         dashboard = label("",18)
-        label("EMA 9 / 21 / 50 · M1 + M5\nЦель +0,35% · SL −0,25%\nБезубыток +0,10% · отступ 0,10%\nМаржа 10 USDT · ×5 · комиссия 0,05%/сторона\nПроценты от номинала. Сессия только на открытом экране.",14)
+        configLabel = label("",14)
         render()
     }
     private fun label(value: String, size: Int): TextView = TextView(this).apply {
         text = value; textSize = size.toFloat(); setTextColor(Color.rgb(225,235,250)); setPadding(0,12,0,12)
         panel.addView(this)
+    }
+    private fun loadSettings(): Settings = try {
+        val o = JSONObject(prefs.getString("settings","{}") ?: "{}")
+        val d = Settings()
+        Settings(o.optDouble("margin",d.margin),o.optInt("leverage",d.leverage),
+            o.optDouble("fee",d.fee),o.optDouble("target",d.target),
+            o.optDouble("initialLoss",d.initialLoss),o.optDouble("activation",d.activation),
+            o.optDouble("trailGap",d.trailGap),o.optDouble("maxSpread",d.maxSpread))
+    } catch (_: Exception) { Settings() }
+    private fun saveSettings(s: Settings) {
+        val o = JSONObject().put("margin",s.margin).put("leverage",s.leverage)
+            .put("fee",s.fee).put("target",s.target).put("initialLoss",s.initialLoss)
+            .put("activation",s.activation).put("trailGap",s.trailGap).put("maxSpread",s.maxSpread)
+        prefs.edit().putString("settings",o.toString()).apply()
+    }
+    private fun selectAsset() {
+        if (engine.position != null) {
+            Toast.makeText(this,"Сначала завершите открытую позицию",Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this).setTitle("Торговая пара")
+            .setSingleChoiceItems(assets.toTypedArray(),assets.indexOf(symbol)) { dialog, index ->
+                if (engine.position != null) { dialog.dismiss(); return@setSingleChoiceItems }
+                if (symbol != assets[index]) {
+                    engine.enabled = false
+                    toggle.text = "Включить виртуальные входы"
+                    symbol = assets[index]
+                    prefs.edit().putString("symbol",symbol).apply()
+                    assetButton.text = symbol + " · Binance USDⓈ-M"
+                    retry(generation,"Смена актива")
+                    render()
+                }
+                dialog.dismiss()
+            }.setNegativeButton("Отмена",null).show()
+    }
+    private fun editSettings() {
+        val s = engine.settings
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,16,32,16) }
+        val names = listOf("Маржа (USDT)","Плечо (1–20)","Комиссия за сторону (%)",
+            "Цель чистой прибыли (%)","Начальный чистый убыток (%)","Активация безубытка (%)",
+            "Дистанция трейлинга (%)","Максимальный спред (%)")
+        val values = listOf(s.margin,s.leverage.toDouble(),s.fee*100,s.target*100,s.initialLoss*100,
+            s.activation*100,s.trailGap*100,s.maxSpread*100)
+        val fields = names.mapIndexed { i, name ->
+            form.addView(TextView(this).apply { text = name })
+            EditText(this).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                setText(if(i==1) s.leverage.toString() else fmt(values[i]))
+                form.addView(this)
+            }
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Параметры новых сделок")
+            .setView(ScrollView(this).apply { addView(form) })
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    val v = fields.map { it.text.toString().replace(',','.').toDouble() }
+                    require(v.all { it.isFinite() } && v[1] == v[1].toInt().toDouble())
+                    require(v[0] <= engine.balance)
+                    val next = Settings(v[0],v[1].toInt(),v[2]/100,v[3]/100,v[4]/100,v[5]/100,v[6]/100,v[7]/100)
+                    engine.settings = next
+                    saveSettings(next)
+                    render()
+                    dialog.dismiss()
+                } catch (_: Exception) {
+                    Toast.makeText(this,"Проверьте маржу, плечо и уровни: цель > активации ≥ дистанции > 0",Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        dialog.show()
     }
     private fun fmt(v: Double) = String.format(Locale.US,"%.4f",v)
     private fun render() {
@@ -77,6 +165,9 @@ class MainActivity : Activity() {
         val fresh = q != null && System.currentTimeMillis()-q.time in 0..3000
         val ready = fresh && engine.m1.averages()!=null && engine.m5.averages()!=null && System.currentTimeMillis()-marketAt in 0..5000
         val pnl = if (p!=null && q!=null && fresh) fmt(p.net(q.exit(p.side))) else "—"
+        assetButton.isEnabled = p == null
+        val s = engine.settings
+        configLabel.text = "EMA 9 / 21 / 50 · M1 + M5\nЦель "+fmt(s.target*100)+"% · SL −"+fmt(s.initialLoss*100)+"%\nБезубыток "+fmt(s.activation*100)+"% · отступ "+fmt(s.trailGap*100)+"%\nМаржа "+fmt(s.margin)+" USDT · ×"+s.leverage+" · комиссия "+fmt(s.fee*100)+"%/сторона\nНастройки применяются к новым позициям. Сессия только на открытом экране."
         dashboard.text = buildString {
             appendLine(if (ready) "● Данные актуальны" else "○ "+status)
             appendLine("\nБаланс: "+fmt(engine.balance)+" USDT")
@@ -121,11 +212,13 @@ class MainActivity : Activity() {
     }
     private fun connect() {
         val g = ++generation
+        val selected = symbol
+        val stream = selected.lowercase(Locale.ROOT)
         status = "Загрузка истории"
         thread {
             try {
                 val rows = listOf("1m","5m").associateWith { interval ->
-                    val url = "https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval="+interval+"&limit=250"
+                    val url = "https://fapi.binance.com/fapi/v1/klines?symbol="+selected+"&interval="+interval+"&limit=250"
                     client.newCall(Request.Builder().url(url).build()).execute().use { res ->
                         check(res.isSuccessful) { "HTTP "+res.code }
                         val arr = JSONArray(res.body!!.string())
@@ -140,8 +233,8 @@ class MainActivity : Activity() {
                     rows.forEach { (interval,bars) -> bars.forEach { engine.candle(interval,it,false) } }
                     status = "Ожидание потоков"
                     marketAt = System.currentTimeMillis()
-                    quoteSocket = socket(g,true,"wss://fstream.binance.com/public/ws/btcusdt@bookTicker")
-                    marketSocket = socket(g,false,"wss://fstream.binance.com/market/stream?streams=btcusdt@kline_1m/btcusdt@kline_5m")
+                    quoteSocket = socket(g,true,"wss://fstream.binance.com/public/ws/$stream@bookTicker")
+                    marketSocket = socket(g,false,"wss://fstream.binance.com/market/stream?streams=$stream@kline_1m/$stream@kline_5m")
                     handler.postDelayed({ if (running && generation==g && latest==null) retry(g,"Нет котировок") },15000)
                 }
             } catch (e: Exception) { handler.post { retry(g,"REST: "+(e.message ?: "ошибка")) } }
