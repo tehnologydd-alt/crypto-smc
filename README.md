@@ -1,6 +1,6 @@
 # Crypto Assistant — MA Scalper
 
-Android/Kotlin, v0.11.0. Virtual simulation only; no private exchange endpoints or real orders.
+Android/Kotlin, v0.12.0. Virtual simulation only; no private exchange endpoints or real orders.
 
 - Selectable BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT and XRPUSDT USD-M: REST warmup of closed M1/M5 candles, separate current Binance public bookTicker and market kline WebSockets.
 - EMA 9/21/50, direction, slope, separation, volume and spread filters. One entry per fresh closed M1 bar; M5 confirmation.
@@ -48,3 +48,6 @@ Persistent local event center, opened from the header bell or notification tap. 
 
 ## EMA-Q1 v0.11
 New entries require aligned closed M1/M5 EMA 9/21/50, EMA21 slope at least 0.005% per bar on both series, volume >= previous 20 average, directional candle body >=35% of candle range and close on the trend side of EMA9, 10-bar directional efficiency >=40%, 5-bar range >= max(1.5 times assumed costs, half gross target), and distance from EMA9 within twice mean true range (clamped 0.15–0.4%). Fresh quote spread and distance from signal close are checked before opening. Position management unchanged. The current assessment and per-bar audit are shown in Market; audits count eligible evaluated bars with entries enabled and no active position, not every market candle. One row per symbol/minute/version is updated until entry or expiry; journal is local and separate from backup. Thresholds are unvalidated hypotheses, not calibrated probabilities or evidence of improved returns. Existing trades are not tagged by strategy version. Live-data forward tests, comparative backtests and tuning remain pending.
+
+## Virtual execution v0.12
+New runtime positions use a fixed adverse slippage of 0.01% per fill on top of bid/ask, configurable assumed taker fee, and estimated isolated maintenance margin of 0.5%. The public markPrice@1s stream supplies mark price, indicative funding rate and next funding time. Funding is estimated from the last fresh pre-boundary rate and first fresh post-boundary mark; missed boundaries are flagged, not backfilled. Mark-based simulated liquidation requires a fresh executable quote; modeled liquidation consumes isolated margin, with the difference from calculated fill PnL recorded separately. A gap SL without fresh mark may exceed margin. No order book depth fills, actual settlement reconciliation, exchange margin tiers or actual liquidation fee model. Funding is accrued in position PnL and realized on close. Existing positions retain legacy model. SQLite schema 4 and optional backup fields preserve old records. This remains a simulation; live-device and migration validation pending.
