@@ -234,7 +234,9 @@ class Engine(private val account: VirtualAccount = VirtualAccount(),private val 
         position=saved?.position?.copy()
         usedBar=max(account.restoredBar(symbol),saved?.usedBar ?: 0L)
     }
-    fun invalidate() { m1.clear(); m5.clear(); candidate = 0L; assessmentKey=null; lastDecision=null; mark=null }
+    fun reloadCandles() { m1.clear(); m5.clear(); candidate=0L; assessmentKey=null; lastDecision=null }
+    fun clearMark() { mark=null }
+    fun invalidate() { reloadCandles(); clearMark() }
     fun candle(interval: String, c: Candle, live: Boolean) {
         val series = if (interval == "1m") m1 else if (interval == "5m") m5 else return
         if (series.add(c) && live && interval == "1m") candidate = c.time
