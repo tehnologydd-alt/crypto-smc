@@ -19,6 +19,7 @@ class TradingRuntime private constructor(private val context: Context) {
     var account=VirtualAccount()
         private set
     private val ledger=SqlLedger(context)
+    val events=EventCenter(context)
     var storageReady=false
         private set
     var storageError: String?=null
@@ -171,6 +172,26 @@ class TradingRuntime private constructor(private val context: Context) {
             } catch(e:Exception) { handler.post { retry(name,g,"REST: "+(e.message ?: "ошибка")) } }
         }
     }
+    private fun format(v:Double)=String.format(Locale.US,"%.5f",v)
+    private fun processQuote(name:String,m:MarketState,q:Quote,now:Long) {
+        val before=m.engine.position?.copy()
+        val oldCount=account.history.size
+        m.engine.quote(q,now)
+        val after=m.engine.position
+        if(before==null && after!=null) {
+            events.publish(TradeEvent(EventKind.ENTRY,name,now,name+" · "+after.side.name,
+                "Вход "+format(after.entry)+" | TP "+format(after.targetPrice())+" | SL "+format(after.stopPrice())))
+        } else if(before!=null && after==null && account.history.size>oldCount) {
+            val t=account.history.last()
+            val kind=EventRules.close(t.reason,t.net)
+            events.publish(TradeEvent(kind,name,now,name+" · "+kind.label,
+                t.side.name+" | Чистый итог "+format(t.net)+" USDT | Цена "+format(t.exit)))
+        } else if(before!=null && after!=null) {
+            val kind=EventRules.trail(before.stopNet,after.stopNet)
+            if(kind!=null) events.publish(TradeEvent(kind,name,now,name+" · "+kind.label,
+                "SL "+format(after.stopPrice())+" | Защищённый уровень "+format(after.stopNet*100)+"% (без гарантии исполнения)"))
+        }
+    }
     private fun socket(name: String,g: Int,book: Boolean,url: String): WebSocket =
         client.newWebSocket(Request.Builder().url(url).build(),object: WebSocketListener() {
             override fun onMessage(webSocket: WebSocket,text: String) {
@@ -187,9 +208,11 @@ class TradingRuntime private constructor(private val context: Context) {
                                 q.time >= (m.latest?.time ?: 0L)) {
                                 m.latest=q
                                 if(storageReady && (m.engine.position!=null || received-m.marketAt in 0..5000)) {
-                                    try { m.engine.quote(q,System.currentTimeMillis()) }
+                                    try { processQuote(name,m,q,System.currentTimeMillis()) }
                                     catch(e:Exception) {
-                                        storageError="Ошибка записи SQLite: "+(e.message ?: e.javaClass.simpleName)
+                                        val message="Ошибка записи SQLite: "+(e.message ?: e.javaClass.simpleName)
+                                        if(storageError!=message) events.publish(TradeEvent(EventKind.ERROR,name,System.currentTimeMillis(),"Ошибка торгового ядра",message))
+                                        storageError=message
                                         autoEntries=false
                                         markets.values.forEach { it.engine.enabled=false }
                                         
