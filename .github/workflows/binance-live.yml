@@ -1,0 +1,32 @@
+name: Binance live connectivity
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'app/src/test/java/com/cryptoassistant/scalper/LiveFeedSmokeTest.kt'
+      - 'app/src/main/java/com/cryptoassistant/scalper/BinanceStreams.kt'
+      - '.github/workflows/binance-live.yml'
+permissions:
+  contents: read
+jobs:
+  public-feeds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RUN_BINANCE_LIVE_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: gradle --no-daemon :app:testDebugUnitTest --tests '*LiveFeedSmokeTest'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-feed-results
+          path: app/build/test-results/testDebugUnitTest/
