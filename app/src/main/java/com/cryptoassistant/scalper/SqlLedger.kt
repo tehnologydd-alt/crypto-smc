@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
 
-class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"scalper-ledger.db",null,4), LedgerStore {
+class SqlLedger(context: Context, databaseName:String="scalper-ledger.db"): SQLiteOpenHelper(context.applicationContext,databaseName,null,4), LedgerStore {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.execSQL("PRAGMA synchronous=FULL")
