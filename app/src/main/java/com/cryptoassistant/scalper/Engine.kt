@@ -16,8 +16,9 @@ data class Settings(val margin: Double = 10.0, val leverage: Int = 5,
     init {
         require(margin.isFinite() && margin > 0 && leverage in 1..20)
         require(fee in 0.0..0.01 && target in 0.0..0.1 && target > activation)
-        require(initialLoss > 0 && activation > 0 && trailGap > 0 && trailGap <= activation)
-        require(maxSpread > 0)
+        require(initialLoss in 0.000001..0.1 && activation > 0 && trailGap > 0 && trailGap <= activation)
+        require(initialLoss > fee * 2 + maxSpread)
+        require(maxSpread in 0.000001..0.01)
     }
 }
 data class Position(val side: Side, val entry: Double, val quantity: Double,
@@ -38,7 +39,7 @@ data class Position(val side: Side, val entry: Double, val quantity: Double,
         return null
     }
 }
-data class Trade(val side: Side, val entry: Double, val exit: Double, val net: Double, val fee: Double, val reason: String)
+data class Trade(val side: Side, val entry: Double, val exit: Double, val net: Double, val fee: Double, val reason: String, val symbol: String = "BTCUSDT")
 data class Averages(val fast: Double, val mid: Double, val slow: Double, val previousMid: Double)
 
 class Series(private val interval: Long) {
@@ -84,6 +85,16 @@ class Engine {
         private set
     val history = mutableListOf<Trade>()
     var enabled = false
+    var symbol = "BTCUSDT"
+        private set
+    fun selectSymbol(value: String) {
+        require(position == null)
+        if (symbol == value) return
+        enabled = false
+        symbol = value
+        usedBar = 0L
+        invalidate()
+    }
     private var usedBar = 0L
     private var candidate = 0L
     fun invalidate() { m1.clear(); m5.clear(); candidate = 0L }
@@ -103,7 +114,7 @@ class Engine {
             val reason = p.update(exit)
             if (reason != null) {
                 val net = p.net(exit)
-                history.add(Trade(p.side,p.entry,exit,net,p.settings.fee*(p.entry+exit)*p.quantity,reason))
+                history.add(Trade(p.side,p.entry,exit,net,p.settings.fee*(p.entry+exit)*p.quantity,reason,symbol))
                 balance += net
                 position = null
                 usedBar = candidate
