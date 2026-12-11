@@ -1,6 +1,6 @@
 # Crypto Assistant — MA Scalper
 
-Android/Kotlin, v0.10.0. Virtual simulation only; no private exchange endpoints or real orders.
+Android/Kotlin, v0.11.0. Virtual simulation only; no private exchange endpoints or real orders.
 
 - Selectable BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT and XRPUSDT USD-M: REST warmup of closed M1/M5 candles, separate current Binance public bookTicker and market kline WebSockets.
 - EMA 9/21/50, direction, slope, separation, volume and spread filters. One entry per fresh closed M1 bar; M5 confirmation.
@@ -45,3 +45,6 @@ Settings offers Android document export/import of a versioned JSON snapshot (bal
 
 ## Trading notifications v0.10
 Persistent local event center, opened from the header bell or notification tap. Entry, TP, losing/zero SL, profitable SL, breakeven, trailing and storage-error channels have separate user switches. Trailing alerts are off by default; events are produced when a protected return crosses an additional 0.05 percentage-point bucket. Event journal is recorded regardless of alert switches or Android notification permission. Notifications derive from successful trading state transitions; journal is separate from the trade ledger, not transactionally linked, so a process crash between trade commit and event insertion can miss an event. The event journal and notification preferences are not yet in portable backups. Device notification behavior remains to be verified.
+
+## EMA-Q1 v0.11
+New entries require aligned closed M1/M5 EMA 9/21/50, EMA21 slope at least 0.005% per bar on both series, volume >= previous 20 average, directional candle body >=35% of candle range and close on the trend side of EMA9, 10-bar directional efficiency >=40%, 5-bar range >= max(1.5 times assumed costs, half gross target), and distance from EMA9 within twice mean true range (clamped 0.15–0.4%). Fresh quote spread and distance from signal close are checked before opening. Position management unchanged. The current assessment and per-bar audit are shown in Market; audits count eligible evaluated bars with entries enabled and no active position, not every market candle. One row per symbol/minute/version is updated until entry or expiry; journal is local and separate from backup. Thresholds are unvalidated hypotheses, not calibrated probabilities or evidence of improved returns. Existing trades are not tagged by strategy version. Live-data forward tests, comparative backtests and tuning remain pending.
