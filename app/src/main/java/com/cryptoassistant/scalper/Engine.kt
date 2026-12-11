@@ -91,12 +91,14 @@ class Series(private val interval: Long) {
 }
 
 data class SavedPosition(val symbol: String, val position: Position, val usedBar: Long)
-data class LedgerSnapshot(val balance: Double, val trades: List<Trade>, val positions: List<SavedPosition>, val usedBars: Map<String,Long>)
+data class CashFlow(val amount: Double,val time: Long)
+data class LedgerSnapshot(val balance: Double, val trades: List<Trade>, val positions: List<SavedPosition>, val usedBars: Map<String,Long>, val cashFlows: List<CashFlow> = emptyList())
 interface LedgerStore {
     fun load(): LedgerSnapshot
     fun open(saved: SavedPosition)
     fun trail(saved: SavedPosition)
     fun close(trade: Trade, balance: Double, usedBar: Long)
+    fun cashFlow(flow: CashFlow,balance: Double) { error("Cash flow storage not implemented") }
 }
 
 // All engines and the shared account are confined to one event thread.
@@ -106,6 +108,9 @@ class VirtualAccount(initialBalance: Double = 100.0) {
         private set
     private val reservations = mutableMapOf<String,Double>()
     private val ledger = mutableListOf<Trade>()
+    private val flows=mutableListOf<CashFlow>()
+    val cashFlows: List<CashFlow> get()=flows
+    val netFunding: Double get()=flows.sumOf { it.amount }
     private var store: LedgerStore? = null
     private var restored: Map<String,SavedPosition> = emptyMap()
     private var bars: Map<String,Long> = emptyMap()
@@ -120,6 +125,8 @@ class VirtualAccount(initialBalance: Double = 100.0) {
             it.position.stopNet < it.position.settings.target })
         balance=snapshot.balance
         ledger.addAll(snapshot.trades)
+        require(snapshot.cashFlows.all { it.amount.isFinite() && it.amount!=0.0 })
+        flows.addAll(snapshot.cashFlows)
         restored=snapshot.positions.associateBy { it.symbol }
         bars=snapshot.usedBars
         restored.forEach { (symbol,saved) -> reservations[symbol]=saved.position.settings.margin }
@@ -138,6 +145,16 @@ class VirtualAccount(initialBalance: Double = 100.0) {
     val history: List<Trade> get() = ledger
     val reserved: Double get() = reservations.values.sum()
     val available: Double get() = (balance-reserved).coerceAtLeast(0.0)
+    fun adjustFunds(amount:Double,time:Long): Boolean {
+        if(!amount.isFinite() || amount==0.0 || time<=0 || (amount<0 && -amount>available)) return false
+        val next=balance+amount
+        if(!next.isFinite()) return false
+        val flow=CashFlow(amount,time)
+        store?.cashFlow(flow,next)
+        flows.add(flow)
+        balance=next
+        return true
+    }
     fun reserve(symbol: String, margin: Double): Boolean {
         if (!margin.isFinite() || margin <= 0 || margin > available || symbol in reservations) return false
         reservations[symbol] = margin
