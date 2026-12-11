@@ -294,8 +294,11 @@ class MainActivity : Activity() {
         action(storage,"Восстановить из файла") { chooseRestoreFile() }
         action(storage,"Экспорт копии до восстановления") { chooseBackupDestination(true) }
         field(storage,"Импорт заменяет локальные записи только после подтверждения. Текущие позиции должны быть закрыты, мониторинг остановлен.",11,muted)
+        val model=card(); heading(model,"МОДЕЛЬ ВИРТУАЛЬНОГО ИСПОЛНЕНИЯ")
+        field(model,"Проскальзывание 0,01% на сторону · расчётная поддерживающая маржа 0,5% · funding по наблюдаемому переходу периода",12,muted)
+        field(model,"Оценка, не точное исполнение Binance. Funding может быть неполным после отключения.",11,muted)
         val about=card(); heading(about,"О ПРОГРАММЕ")
-        field(about,"Crypto Assistant · v0.11.0",16,white,true)
+        field(about,"Crypto Assistant · v0.12.0",16,white,true)
         field(about,"Binance USDⓈ-M · EMA 9 / 21 / 50 · M1 + M5\nТолько виртуальная торговля",13,muted)
         val bar=row().apply { setBackgroundColor(surface); setPadding(dp(3),dp(5),dp(3),dp(5)) }
         root.addView(bar,LinearLayout.LayoutParams(-1,dp(64)))
@@ -339,7 +342,7 @@ class MainActivity : Activity() {
                 shown.forEach { record ->
                     val e=record.event
                     val box=card(eventList)
-                    val tint=when(e.kind) { EventKind.TP,EventKind.PROFIT_SL->green; EventKind.SL,EventKind.ERROR->red; else->blue }
+                    val tint=when(e.kind) { EventKind.TP,EventKind.PROFIT_SL->green; EventKind.SL,EventKind.LIQUIDATION,EventKind.ERROR->red; else->blue }
                     field(box,e.title,15,tint,true)
                     field(box,e.body,13,white)
                     field(box,java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss",Locale.getDefault()).format(java.util.Date(e.time)),11,muted)
@@ -523,6 +526,13 @@ class MainActivity : Activity() {
     private fun fmt(v: Double) = String.format(Locale.US,"%.4f",v)
     private fun money(v:Double)=String.format(Locale.US,"%.2f",v)
     private fun signed(v:Double)=String.format(Locale.US,"%+.2f",v)
+    private fun executionDetails(p:Position):String {
+        if(p.maintenanceRate==0.0) return "\nМодель исполнения: прежняя"
+        return "\nРасчётная ликвидация: "+(p.liquidationPrice()?.let { fmt(it) } ?: "—")+
+            "\nFunding (оценка): "+fmt(p.funding)+" USDT"+
+            (if(p.fundingIncomplete || (p.nextFunding>0 && p.nextFunding<=System.currentTimeMillis())) " · неполные данные" else "")+
+            "\nПроскальзывание входа: "+fmt(p.entrySlippage)+" USDT"
+    }
     private fun render() {
         val now=System.currentTimeMillis()
         val q=latest; val p=engine.position
@@ -578,7 +588,7 @@ class MainActivity : Activity() {
             val (box,detail)=tradeRows.getValue(name)
             box.visibility=if(mp!=null) View.VISIBLE else View.GONE
             if(mp!=null) {
-                detail.text=mp.side.name+"   ·   "+(if(rate==null) "Нет свежей цены" else String.format(Locale.US,"%+.3f%%",rate*100))+"\nВход "+fmt(mp.entry)+"   ·   ×"+mp.settings.leverage+"\nSL "+fmt(mp.stopPrice())+" ("+fmt(mp.stopNet*100)+"%)\nTP "+fmt(mp.targetPrice())+"   ·   Маржа "+money(mp.settings.margin)+" USDT\nЧистый PnL "+(if(rate==null) "—" else signed(rate*mp.nominal)+" USDT")
+                detail.text=mp.side.name+"   ·   "+(if(rate==null) "Нет свежей цены" else String.format(Locale.US,"%+.3f%%",rate*100))+"\nВход "+fmt(mp.entry)+"   ·   ×"+mp.settings.leverage+"\nSL "+fmt(mp.stopPrice())+" ("+fmt(mp.stopNet*100)+"%)\nTP "+fmt(mp.targetPrice())+"   ·   Маржа "+money(mp.settings.margin)+" USDT\nЧистый PnL "+(if(rate==null) "—" else signed(rate*mp.nominal)+" USDT")+executionDetails(mp)
                 detail.setTextColor(if(rate==null) muted else if(rate>=0) green else red)
             }
         }
@@ -587,6 +597,8 @@ class MainActivity : Activity() {
             serviceError?.let { appendLine(it) }
             appendLine(if(ready) "● Данные актуальны" else "○ "+status)
             appendLine("Bid / Ask: "+(if(fresh && q!=null) fmt(q.bid)+" / "+fmt(q.ask) else "—"))
+            val mark=engine.mark?.takeIf { now-it.time in 0..5000 }
+            appendLine("Mark Price: "+(mark?.let { fmt(it.price) } ?: "—")+" · Funding "+(mark?.let { fmt(it.rate*100)+"%" } ?: "—"))
             append("Сигнал: "+(if(ready) engine.signal()?.name ?: "НЕТ" else "ОЖИДАНИЕ"))
         }
         if(tab==1) {
@@ -627,7 +639,7 @@ class MainActivity : Activity() {
             val rate=if(q!=null && fresh) p.netRate(q.exit(p.side)) else null
             positionValue.text=p.side.name+"  "+symbol+"  "+(if(rate==null) "—" else String.format(Locale.US,"%+.2f%%",rate*100))
             positionValue.setTextColor(if(rate==null) muted else if(rate>=0) green else red)
-            positionInfo.text="Чистая прибыль: "+(if(rate==null) "—" else signed(rate*p.nominal)+" USDT")+"\nВход "+fmt(p.entry)+"   ·   ×"+p.settings.leverage+"\nSL "+fmt(p.stopPrice())+"   ·   TP "+fmt(p.targetPrice())
+            positionInfo.text="Чистая прибыль: "+(if(rate==null) "—" else signed(rate*p.nominal)+" USDT")+"\nВход "+fmt(p.entry)+"   ·   ×"+p.settings.leverage+"\nSL "+fmt(p.stopPrice())+"   ·   TP "+fmt(p.targetPrice())+executionDetails(p)
             progress.visibility=View.VISIBLE
             progress.progress=if(rate==null) 0 else ((rate/p.settings.target).coerceIn(0.0,1.0)*1000).toInt()
             progressText.text="SL "+fmt(p.stopNet*100)+"%    /    TP +"+fmt(p.settings.target*100)+"%"
@@ -667,6 +679,7 @@ class MainActivity : Activity() {
                 field(r,signed(t.net)+" USDT",13,if(t.net>=0) green else red,true)
                 val date=if(t.closedAt>0) java.text.SimpleDateFormat("dd.MM HH:mm",Locale.getDefault()).format(java.util.Date(t.closedAt)) else "—"
                 field(historyList,t.reason+" · "+date+" · Комиссия "+fmt(t.fee),11,muted)
+                field(historyList,"Funding "+fmt(t.funding)+" · Проскальзывание "+fmt(t.slippageCost)+" USDT"+(if(t.fundingIncomplete) " · funding неполный" else "")+(if(t.liquidationAdjustment!=0.0) " · корректировка ликвидации "+fmt(t.liquidationAdjustment) else ""),11,muted)
                 line(historyList)
             }
             allHistoryButton.visibility=if(closed.size>historyLimit) View.VISIBLE else View.GONE
