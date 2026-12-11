@@ -312,7 +312,7 @@ class MainActivity : Activity() {
         runtimeDetails=field(performance,"",12,muted)
         field(performance,"Расход аккумулятора зависит от сети и Android. Котировки открытых позиций не прореживаются.",11,muted)
         val about=card(); heading(about,"О ПРОГРАММЕ")
-        field(about,"Crypto Assistant · v1.0.0-rc2",16,white,true)
+        field(about,"Crypto Assistant · v1.0.0-rc3",16,white,true)
         field(about,"Binance USDⓈ-M · EMA 9 / 21 / 50 · M1 + M5\nТолько виртуальная торговля",13,muted)
         val bar=row().apply { setBackgroundColor(surface); setPadding(dp(3),dp(5),dp(3),dp(5)) }
         root.addView(bar,LinearLayout.LayoutParams(-1,dp(64)))
@@ -564,7 +564,7 @@ class MainActivity : Activity() {
         val now=System.currentTimeMillis()
         val q=latest; val p=engine.position
         val fresh=q!=null && now-q.time in 0..3000
-        val ready=fresh && engine.m1.ready && engine.m5.ready && now-marketAt in 0..5000 && engine.mark?.let { now-it.time in 0..5000 }==true
+        val ready=fresh && selected.historyReady && engine.m1.ready && engine.m5.ready && now-marketAt in 0..5000 && engine.mark?.let { now-it.time in 0..5000 }==true
         val closed=engine.history
         refreshSummary()
         val wins=summaryWins
@@ -601,7 +601,7 @@ class MainActivity : Activity() {
         if(tab==1 || tab==2) markets.forEach { (name,m) ->
             val mq=m.latest; val mp=m.engine.position
             val valid=mq!=null && now-mq.time in 0..3000
-            val marketReady=valid && now-m.marketAt in 0..5000 && m.engine.m1.ready && m.engine.m5.ready
+            val marketReady=valid && m.historyReady && now-m.marketAt in 0..5000 && m.engine.m1.ready && m.engine.m5.ready
             val rate=if(mp!=null && mq!=null && valid) mp.netRate(mq.exit(mp.side)) else null
             val direction=if(mp!=null) mp.side.name else if(marketReady) m.engine.signal()?.name ?: "НЕТ СИГНАЛА" else "ОЖИДАНИЕ"
             val (signal,value,spark)=radarRows.getValue(name)
@@ -676,7 +676,7 @@ class MainActivity : Activity() {
         if(tab==4) {
             runtimeDetails.text="Котировок получено: "+runtime.receivedQuotes()+"\nПереподключений: "+runtime.reconnectCount()+
                 "\nАктивы с актуальными данными: "+dataReady+"/"+assets.size+
-                "\nREST: до 3 одновременных загрузок\nИстория свечей: до 300 на интервал"
+                "\nWebSocket: 2 общих потока\nREST: до 3 одновременных загрузок\nИстория свечей: до 300 на интервал"
         }
         val s=engine.settings
         configLabel.text="EMA 9 / 21 / 50 · M1 + M5\nЦель +"+fmt(s.target*100)+"%   ·   SL −"+fmt(s.initialLoss*100)+"%\nБезубыток +"+fmt(s.activation*100)+"%\nДистанция трейлинга "+fmt(s.trailGap*100)+"%\nМаржа "+money(s.margin)+" USDT   ·   ×"+s.leverage+"\nКомиссия "+fmt(s.fee*100)+"%/сторона\nМакс. спред "+fmt(s.maxSpread*100)+"%"
