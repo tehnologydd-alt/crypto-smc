@@ -238,6 +238,7 @@ class MainActivity : Activity() {
         val market=card()
         assetButton=action(market,symbol+" · Binance USDⓈ-M") { selectAsset() }
         dashboard=field(market,"",12,muted)
+        action(market,"Переподключить Binance") { runtime.reconnectNow(); render() }
         chart=MarketChart(this); market.addView(chart,LinearLayout.LayoutParams(-1,dp(300)))
         val quality=card(); heading(quality,"КАЧЕСТВО СИГНАЛА · EMA-Q1")
         qualityDetails=field(quality,"Ожидание данных",13,white)
@@ -311,7 +312,7 @@ class MainActivity : Activity() {
         runtimeDetails=field(performance,"",12,muted)
         field(performance,"Расход аккумулятора зависит от сети и Android. Котировки открытых позиций не прореживаются.",11,muted)
         val about=card(); heading(about,"О ПРОГРАММЕ")
-        field(about,"Crypto Assistant · v1.0.0-rc1",16,white,true)
+        field(about,"Crypto Assistant · v1.0.0-rc2",16,white,true)
         field(about,"Binance USDⓈ-M · EMA 9 / 21 / 50 · M1 + M5\nТолько виртуальная торговля",13,muted)
         val bar=row().apply { setBackgroundColor(surface); setPadding(dp(3),dp(5),dp(3),dp(5)) }
         root.addView(bar,LinearLayout.LayoutParams(-1,dp(64)))
@@ -563,7 +564,7 @@ class MainActivity : Activity() {
         val now=System.currentTimeMillis()
         val q=latest; val p=engine.position
         val fresh=q!=null && now-q.time in 0..3000
-        val ready=fresh && engine.m1.ready && engine.m5.ready && now-marketAt in 0..5000
+        val ready=fresh && engine.m1.ready && engine.m5.ready && now-marketAt in 0..5000 && engine.mark?.let { now-it.time in 0..5000 }==true
         val closed=engine.history
         refreshSummary()
         val wins=summaryWins
@@ -622,7 +623,8 @@ class MainActivity : Activity() {
         dashboard.text=buildString {
             storageError?.let { appendLine(it+" · новые входы заблокированы") }
             serviceError?.let { appendLine(it) }
-            appendLine(if(ready) "● Данные актуальны" else "○ "+status)
+            appendLine(if(ready) "● Данные актуальны" else "○ Ожидание данных")
+            appendLine(runtime.connectionStatus(symbol))
             appendLine("Bid / Ask: "+(if(fresh && q!=null) fmt(q.bid)+" / "+fmt(q.ask) else "—"))
             val mark=engine.mark?.takeIf { now-it.time in 0..5000 }
             appendLine("Mark Price: "+(mark?.let { fmt(it.price) } ?: "—")+" · Funding "+(mark?.let { fmt(it.rate*100)+"%" } ?: "—"))
