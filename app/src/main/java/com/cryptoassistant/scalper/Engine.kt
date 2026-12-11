@@ -28,13 +28,28 @@ data class Settings(val margin: Double = 10.0, val leverage: Int = 5,
 }
 data class Position(val side: Side, val entry: Double, val quantity: Double,
     val settings: Settings, val openedAt: Long, var stopNet: Double = -settings.initialLoss,
-    var peakNet: Double = Double.NEGATIVE_INFINITY) {
+    var peakNet: Double = Double.NEGATIVE_INFINITY,
+    val slippage:Double=0.0,val maintenanceRate:Double=0.0,val entrySlippage:Double=0.0,
+    var funding:Double=0.0,var nextFunding:Long=0L,var fundingIncomplete:Boolean=false) {
     val nominal get() = entry * quantity
-    fun net(exit: Double): Double = side.sign * (exit - entry) * quantity -
-        settings.fee * (entry + exit) * quantity
-    fun netRate(exit: Double) = net(exit) / nominal
-    fun stopPrice(): Double = entry * (side.sign + settings.fee + stopNet) / (side.sign - settings.fee)
-    fun targetPrice(): Double = entry * (side.sign + settings.fee + settings.target) / (side.sign - settings.fee)
+    fun exitFill(quote:Double)=ExecutionModel.exit(side,quote,slippage)
+    fun netFilled(fill:Double):Double = side.sign*(fill-entry)*quantity-settings.fee*(entry+fill)*quantity+funding
+    fun net(exit:Double)=netFilled(exitFill(exit))
+    fun netRate(exit:Double)=net(exit)/nominal
+    private fun priceFor(rate:Double)=entry*(side.sign+settings.fee+rate-funding/nominal)/(side.sign-settings.fee)/(1-side.sign*slippage)
+    fun stopPrice():Double=priceFor(stopNet)
+    fun targetPrice():Double=priceFor(settings.target)
+    fun liquidationPrice():Double? {
+        if(maintenanceRate<=0) return null
+        val value=(side.sign*entry-settings.margin/quantity+settings.fee*entry-funding/quantity)/
+            (side.sign-maintenanceRate-settings.fee)
+        return value.takeIf { it.isFinite() && it>0 }
+    }
+    fun liquidated(mark:Double):Boolean {
+        if(maintenanceRate<=0) return false
+        val equity=settings.margin+side.sign*(mark-entry)*quantity-settings.fee*entry*quantity+funding
+        return equity <= mark*quantity*(maintenanceRate+settings.fee)
+    }
     fun update(exit: Double): String? {
         val rate = netRate(exit)
         if (rate <= stopNet) return "SL"
@@ -44,7 +59,7 @@ data class Position(val side: Side, val entry: Double, val quantity: Double,
         return null
     }
 }
-data class Trade(val side: Side, val entry: Double, val exit: Double, val net: Double, val fee: Double, val reason: String, val symbol: String = "BTCUSDT", val openedAt: Long = 0, val closedAt: Long = 0)
+data class Trade(val side: Side, val entry: Double, val exit: Double, val net: Double, val fee: Double, val reason: String, val symbol: String = "BTCUSDT", val openedAt: Long = 0, val closedAt: Long = 0, val funding:Double=0.0,val slippageCost:Double=0.0,val liquidationAdjustment:Double=0.0,val fundingIncomplete:Boolean=false)
 data class Averages(val fast: Double, val mid: Double, val slow: Double, val previousMid: Double)
 
 class Series(private val interval: Long) {
@@ -172,7 +187,9 @@ class VirtualAccount(initialBalance: Double = 100.0) {
     }
 }
 
-class Engine(private val account: VirtualAccount = VirtualAccount()) {
+class Engine(private val account: VirtualAccount = VirtualAccount(),private val realistic:Boolean=false) {
+    var mark:MarkTick?=null
+        private set
     val m1 = Series(60_000)
     val m5 = Series(300_000)
     var settings = Settings()
@@ -203,7 +220,7 @@ class Engine(private val account: VirtualAccount = VirtualAccount()) {
         position=saved?.position?.copy()
         usedBar=max(account.restoredBar(symbol),saved?.usedBar ?: 0L)
     }
-    fun invalidate() { m1.clear(); m5.clear(); candidate = 0L; assessmentKey=null; lastDecision=null }
+    fun invalidate() { m1.clear(); m5.clear(); candidate = 0L; assessmentKey=null; lastDecision=null; mark=null }
     fun candle(interval: String, c: Candle, live: Boolean) {
         val series = if (interval == "1m") m1 else if (interval == "5m") m5 else return
         if (series.add(c) && live && interval == "1m") candidate = c.time
@@ -218,17 +235,40 @@ class Engine(private val account: VirtualAccount = VirtualAccount()) {
     }
     fun signal(): Side?=assessment().let { if(it.reason==SignalReason.READY) it.side else null }
     private fun decision(reason:SignalReason,side:Side?=null) { lastDecision=EntryDecision(candidate,reason,side) }
+    fun markTick(t:MarkTick,now:Long) {
+        if(!t.valid || now-t.time !in 0..5000 || t.time< (mark?.time ?: 0L)) return
+        val previous=mark
+        val p=position
+        if(p!=null && p.maintenanceRate>0 && p.nextFunding!=t.nextFunding) {
+            val next=p.copy()
+            if(p.nextFunding>0 && p.nextFunding<=t.time && p.openedAt<p.nextFunding) {
+                if(previous!=null && previous.nextFunding==p.nextFunding && p.nextFunding-previous.time in 0..5000 &&
+                    t.time-p.nextFunding in 0..5000) {
+                    next.funding+=ExecutionModel.funding(p.side,p.quantity,t.price,previous.rate)
+                } else next.fundingIncomplete=true
+            }
+            next.nextFunding=t.nextFunding
+            account.saveTrail(SavedPosition(symbol,next,usedBar))
+            position=next
+        }
+        mark=t
+    }
     fun quote(q: Quote, now: Long) {
         if (!q.valid || now-q.time !in 0..3000) return
         val p = position
         if (p != null) {
             val exit = q.exit(p.side)
             val updated=p.copy()
-            val reason = updated.update(exit)
+            val freshMark=mark?.takeIf { now-it.time in 0..5000 }
+            val reason=if(freshMark!=null && p.liquidated(freshMark.price)) "LIQUIDATION" else updated.update(exit)
             if (reason != null) {
-                val net = p.net(exit)
+                val fill=p.exitFill(exit)
+                val rawNet=p.netFilled(fill)
+                val net=if(reason=="LIQUIDATION") -p.settings.margin else rawNet
                 val closedBar=maxOf(usedBar,candidate,(now/60_000L)*60_000L-60_000L)
-                account.settle(Trade(p.side,p.entry,exit,net,p.settings.fee*(p.entry+exit)*p.quantity,reason,symbol,p.openedAt,now),closedBar)
+                val uncertain=p.fundingIncomplete || (p.nextFunding>0 && p.nextFunding<=now)
+                account.settle(Trade(p.side,p.entry,fill,net,p.settings.fee*(p.entry+fill)*p.quantity,
+                    reason,symbol,p.openedAt,now,p.funding,p.entrySlippage+abs(fill-exit)*p.quantity,net-rawNet,uncertain),closedBar)
                 position = null
                 usedBar = closedBar
             } else if(updated.stopNet!=p.stopNet || updated.peakNet!=p.peakNet) {
@@ -246,12 +286,19 @@ class Engine(private val account: VirtualAccount = VirtualAccount()) {
         val side=assessment.side
         if(assessment.reason!=SignalReason.READY || side==null) { decision(assessment.reason,side); return }
         if((q.ask-q.bid)/q.ask>settings.maxSpread) { decision(SignalReason.SPREAD,side); return }
-        val entry=q.entry(side)
+        val rawEntry=q.entry(side)
+        val tick=mark?.takeIf { now-it.time in 0..5000 && it.nextFunding>now }
+        if(realistic && tick==null) { decision(SignalReason.MARK,side); return }
+        val slip=if(realistic) ExecutionModel.SLIPPAGE else 0.0
+        val entry=ExecutionModel.entry(side,rawEntry,slip)
         val close=m1.recent(1).last().close
         // Do not chase a quote that has moved far from the confirmed signal.
         if(abs(entry-close)/close>min(0.0015,settings.target/2)) { decision(SignalReason.QUOTE_DRIFT,side); return }
         if(account.available<settings.margin) { decision(SignalReason.MARGIN,side); return }
-        val next=Position(side,entry,settings.margin*settings.leverage/entry,settings,now)
+        val quantity=settings.margin*settings.leverage/entry
+        val next=Position(side,entry,quantity,settings,now,slippage=slip,
+            maintenanceRate=if(realistic) ExecutionModel.MAINTENANCE else 0.0,
+            entrySlippage=abs(entry-rawEntry)*quantity,nextFunding=if(realistic) tick!!.nextFunding else 0L)
         if(!account.openPosition(SavedPosition(symbol,next,candidate))) { decision(SignalReason.MARGIN,side); return }
         position=next
         usedBar=candidate
