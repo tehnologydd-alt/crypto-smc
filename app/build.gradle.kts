@@ -6,8 +6,8 @@ android {
         applicationId = "com.cryptoassistant.scalper"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.0.0-rc2"
+        versionCode = 16
+        versionName = "1.0.0-rc3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -15,6 +15,7 @@ android {
 }
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.neovisionaries:nv-websocket-client:2.14")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.test:runner:1.6.2")
