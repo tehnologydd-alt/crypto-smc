@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
 
-class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"scalper-ledger.db",null,3), LedgerStore {
+class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"scalper-ledger.db",null,4), LedgerStore {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.execSQL("PRAGMA synchronous=FULL")
@@ -16,14 +16,15 @@ class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"
         db.execSQL("INSERT INTO account(id,balance) VALUES(1,100.0)")
         db.execSQL("CREATE TABLE positions (symbol TEXT PRIMARY KEY, payload TEXT NOT NULL, used_bar INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE used_bars (symbol TEXT PRIMARY KEY, bar INTEGER NOT NULL)")
-        db.execSQL("CREATE TABLE trades (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, side TEXT NOT NULL, entry REAL NOT NULL, exit REAL NOT NULL, net REAL NOT NULL, fee REAL NOT NULL, reason TEXT NOT NULL, opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE trades (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, side TEXT NOT NULL, entry REAL NOT NULL, exit REAL NOT NULL, net REAL NOT NULL, fee REAL NOT NULL, reason TEXT NOT NULL, opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL, execution TEXT NOT NULL DEFAULT '{}')")
         createCashFlows(db)
         createMetadata(db)
     }
     override fun onUpgrade(db: SQLiteDatabase,oldVersion: Int,newVersion: Int) {
-        require(oldVersion in 1..2 && newVersion==3)
+        require(oldVersion in 1..3 && newVersion==4)
         if(oldVersion==1) createCashFlows(db)
-        createMetadata(db)
+        if(oldVersion<3) createMetadata(db)
+        db.execSQL("ALTER TABLE trades ADD COLUMN execution TEXT NOT NULL DEFAULT '{}'")
     }
     private fun createCashFlows(db:SQLiteDatabase) {
         db.execSQL("CREATE TABLE cash_flows (id INTEGER PRIMARY KEY AUTOINCREMENT, amount REAL NOT NULL, time INTEGER NOT NULL)")
@@ -65,14 +66,17 @@ class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"
             .put("peakNet",if(p.peakNet.isFinite()) p.peakNet else JSONObject.NULL)
             .put("margin",s.margin).put("leverage",s.leverage).put("fee",s.fee).put("target",s.target)
             .put("initialLoss",s.initialLoss).put("activation",s.activation).put("trailGap",s.trailGap)
-            .put("maxSpread",s.maxSpread).toString()
+            .put("maxSpread",s.maxSpread).put("slippage",p.slippage).put("maintenanceRate",p.maintenanceRate)
+            .put("entrySlippage",p.entrySlippage).put("funding",p.funding).put("nextFunding",p.nextFunding)
+            .put("fundingIncomplete",p.fundingIncomplete).toString()
     }
     private fun decode(raw: String): Position {
         val o=JSONObject(raw)
         val s=Settings(o.getDouble("margin"),o.getInt("leverage"),o.getDouble("fee"),o.getDouble("target"),
             o.getDouble("initialLoss"),o.getDouble("activation"),o.getDouble("trailGap"),o.getDouble("maxSpread"))
         return Position(Side.valueOf(o.getString("side")),o.getDouble("entry"),o.getDouble("quantity"),s,
-            o.getLong("openedAt"),o.getDouble("stopNet"),if(o.isNull("peakNet")) Double.NEGATIVE_INFINITY else o.getDouble("peakNet"))
+            o.getLong("openedAt"),o.getDouble("stopNet"),if(o.isNull("peakNet")) Double.NEGATIVE_INFINITY else o.getDouble("peakNet"),o.optDouble("slippage",0.0),o.optDouble("maintenanceRate",0.0),
+            o.optDouble("entrySlippage",0.0),o.optDouble("funding",0.0),o.optLong("nextFunding",0L),o.optBoolean("fundingIncomplete",false))
     }
     private fun transaction(action: (SQLiteDatabase)->Unit) {
         val db=writableDatabase
@@ -91,9 +95,9 @@ class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"
         val positions=db.rawQuery("SELECT symbol,payload,used_bar FROM positions",null).use { c ->
             buildList { while(c.moveToNext()) add(SavedPosition(c.getString(0),decode(c.getString(1)),c.getLong(2))) }
         }
-        val trades=db.rawQuery("SELECT side,entry,exit,net,fee,reason,symbol,opened_at,closed_at FROM trades ORDER BY id",null).use { c ->
+        val trades=db.rawQuery("SELECT side,entry,exit,net,fee,reason,symbol,opened_at,closed_at,execution FROM trades ORDER BY id",null).use { c ->
             buildList { while(c.moveToNext()) add(Trade(Side.valueOf(c.getString(0)),c.getDouble(1),c.getDouble(2),
-                c.getDouble(3),c.getDouble(4),c.getString(5),c.getString(6),c.getLong(7),c.getLong(8))) }
+                c.getDouble(3),c.getDouble(4),c.getString(5),c.getString(6),c.getLong(7),c.getLong(8)).let { t -> BackupCodec.withExecution(t,JSONObject(c.getString(9))) }) }
         }
         val bars=db.rawQuery("SELECT symbol,bar FROM used_bars",null).use { c ->
             buildMap { while(c.moveToNext()) put(c.getString(0),c.getLong(1)) }
@@ -121,6 +125,7 @@ class SqlLedger(context: Context): SQLiteOpenHelper(context.applicationContext,"
             put("symbol",trade.symbol); put("side",trade.side.name); put("entry",trade.entry); put("exit",trade.exit)
             put("net",trade.net); put("fee",trade.fee); put("reason",trade.reason)
             put("opened_at",trade.openedAt); put("closed_at",trade.closedAt)
+            put("execution",BackupCodec.executionJson(trade).toString())
         }
         db.insertOrThrow("trades",null,t)
     }
