@@ -278,7 +278,7 @@ class Engine(private val account: VirtualAccount = VirtualAccount(),private val 
             if (reason != null) {
                 val fill=p.exitFill(exit)
                 val rawNet=p.netFilled(fill)
-                val net=if(reason=="LIQUIDATION") -p.settings.margin else rawNet
+                val net=if(reason=="LIQUIDATION") -p.settings.margin else if(p.maintenanceRate>0) max(-p.settings.margin,rawNet) else rawNet
                 val closedBar=maxOf(usedBar,candidate,(now/60_000L)*60_000L-60_000L)
                 val uncertain=p.fundingIncomplete || (p.nextFunding>0 && p.nextFunding<=now)
                 account.settle(Trade(p.side,p.entry,fill,net,p.settings.fee*(p.entry+fill)*p.quantity,
@@ -313,6 +313,7 @@ class Engine(private val account: VirtualAccount = VirtualAccount(),private val 
         val next=Position(side,entry,quantity,settings,now,slippage=slip,
             maintenanceRate=if(realistic) ExecutionModel.MAINTENANCE else 0.0,
             entrySlippage=abs(entry-rawEntry)*quantity,nextFunding=if(realistic) tick!!.nextFunding else 0L)
+        if(next.netRate(q.exit(side))<=next.stopNet) { decision(SignalReason.COST,side); return }
         if(!account.openPosition(SavedPosition(symbol,next,candidate))) { decision(SignalReason.MARGIN,side); return }
         position=next
         usedBar=candidate
