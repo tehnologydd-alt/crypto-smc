@@ -1,6 +1,6 @@
 # Crypto Assistant — MA Scalper
 
-Android/Kotlin, v0.8.0. Virtual simulation only; no private exchange endpoints or real orders.
+Android/Kotlin, v0.9.0. Virtual simulation only; no private exchange endpoints or real orders.
 
 - Selectable BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT and XRPUSDT USD-M: REST warmup of closed M1/M5 candles, separate current Binance public bookTicker and market kline WebSockets.
 - EMA 9/21/50, direction, slope, separation, volume and spread filters. One entry per fresh closed M1 bar; M5 confirmation.
@@ -39,3 +39,6 @@ Five fixed bottom navigation destinations: Overview, Market, Trades, History, Se
 
 ## Virtual funding v0.8
 Overview includes deposit and withdrawal controls. Withdrawals cannot consume reserved margin. SQLite schema 2 adds a separate cash flow journal through a non-destructive schema 1 migration. Each cash movement and balance update are one transaction. Trading PnL, fees, win rate and profit factor exclude cash movements. The plotted trading-only realized capital removes all cash flows, including from the drawdown baseline; this is not mark-to-market account equity or a cash-flow-adjusted rate of return. History shows funding totals and ten latest funding operations. No real payments or reset of history. SQLite migration and UI need on-device verification; backup/export and restore remain pending.
+
+## Portable backup v0.9
+Settings offers Android document export/import of a versioned JSON snapshot (balance, trades, funding, open positions, original settings, trailing state, entry-bar checkpoints and current strategy settings). Import validates symbols, positions and accounting balance, previews counts and requires confirmation. Local monitoring must be stopped and current positions closed. A private atomic pre-restore copy is saved and can be exported separately. Schema 3 stores strategy settings in SQLite, and import replaces records/settings in one transaction. Restored positions resume monitoring with new entries disabled. Backup files are unencrypted; file size limited to 32 MiB. Market history caches, Android permissions and device-specific preferences are not included. Export/restore database work currently runs on the main event thread; large histories need performance tests. Device SAF and migration tests remain pending.
