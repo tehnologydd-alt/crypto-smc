@@ -11,12 +11,13 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 // Shared by the service and screen, accessed exclusively on the main looper.
-class TradingRuntime private constructor(context: Context) {
+class TradingRuntime private constructor(private val context: Context) {
     companion object {
         private var instance: TradingRuntime?=null
         fun get(context: Context): TradingRuntime = instance ?: TradingRuntime(context.applicationContext).also { instance=it }
     }
-    val account=VirtualAccount()
+    var account=VirtualAccount()
+        private set
     private val ledger=SqlLedger(context)
     var storageReady=false
         private set
@@ -26,7 +27,8 @@ class TradingRuntime private constructor(context: Context) {
     data class MarketState(val engine: Engine,var generation: Int=0,var book: WebSocket?=null,
         var market: WebSocket?=null,var latest: Quote?=null,var marketAt: Long=0,
         var liveCandle: Candle?=null,var status: String="Отключено")
-    val markets=assets.associateWith { name -> MarketState(Engine(account).apply { selectSymbol(name) }) }
+    var markets=assets.associateWith { name -> MarketState(Engine(account).apply { selectSymbol(name) }) }
+        private set
     private val handler=Handler(Looper.getMainLooper())
     private val client=OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS)
         .readTimeout(15,TimeUnit.SECONDS).pingInterval(30,TimeUnit.SECONDS).build()
@@ -45,10 +47,52 @@ class TradingRuntime private constructor(context: Context) {
         } catch(_:Exception) { Settings() }
         markets.values.forEach { it.engine.settings=settings }
         try {
+            val persisted=ledger.loadSettings() ?: settings.also { ledger.saveSettings(it) }
+            markets.values.forEach { it.engine.settings=persisted }
             account.attach(ledger,assets.toSet())
             markets.values.forEach { it.engine.restore() }
             storageReady=true
         } catch(e:Exception) { storageError="Ошибка восстановления SQLite: "+(e.message ?: e.javaClass.simpleName) }
+    }
+    fun updateSettings(settings:Settings) {
+        check(storageReady && storageError==null)
+        ledger.saveSettings(settings)
+        markets.values.forEach { it.engine.settings=settings }
+    }
+    fun exportBackup():ByteArray {
+        check(storageReady && storageError==null)
+        val snapshot=ledger.load()
+        BackupCodec.validate(snapshot,assets.toSet())
+        return BackupCodec.encode(PortableBackup(snapshot,markets.values.first().engine.settings,System.currentTimeMillis()))
+    }
+    private val rollbackFile get()=android.util.AtomicFile(java.io.File(context.filesDir,"before-restore.json"))
+    fun previousBackup():ByteArray=rollbackFile.openRead().use { BackupCodec.read(it) }
+    fun hasPreviousBackup():Boolean=rollbackFile.baseFile.exists()
+    fun restoreBackup(backup:PortableBackup) {
+        check(!running && activeCount==0 && storageReady && storageError==null) { "Остановите мониторинг и завершите позиции" }
+        BackupCodec.validate(backup.snapshot,assets.toSet())
+        // Preserve the current state before replacing any records.
+        val previous=exportBackup()
+        val file=rollbackFile
+        val output=file.startWrite()
+        try { output.write(previous); file.finishWrite(output) }
+        catch(e:Exception) { file.failWrite(output); throw e }
+        val seed=(markets.values.maxOfOrNull { it.generation } ?: 0)+1
+        ledger.replaceFromBackup(backup.snapshot,backup.settings)
+        try {
+            val next=VirtualAccount()
+            next.attach(ledger,assets.toSet())
+            val nextMarkets=assets.associateWith { name ->
+                MarketState(Engine(next).apply { selectSymbol(name); settings=backup.settings; restore() },generation=seed)
+            }
+            account=next
+            markets=nextMarkets
+            setEntries(false)
+        } catch(e:Exception) {
+            storageReady=false
+            storageError="Ошибка загрузки после восстановления: "+(e.message ?: e.javaClass.simpleName)
+            throw e
+        }
     }
     val activeCount get()=markets.values.count { it.engine.position!=null }
     fun readyCount(now:Long=System.currentTimeMillis())=markets.values.count { m ->
