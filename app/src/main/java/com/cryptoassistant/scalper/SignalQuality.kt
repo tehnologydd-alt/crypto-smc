@@ -15,6 +15,7 @@ enum class SignalReason(val label:String) {
     STALE("Свечи не актуальны"),
     SPREAD("Спред выше лимита"),
     QUOTE_DRIFT("Цена ушла от сигнальной свечи"),
+    MARK("Нет актуальной Mark Price / funding"),
     MARGIN("Недостаточно свободной маржи"),
     READY("Условия выполнены"),
     ENTERED("Вход выполнен")
@@ -50,7 +51,7 @@ object SignalQuality {
             return result(SignalReason.MOMENTUM)
         if(efficiency<0.40 || side.sign*(recent.last().close-recent.first().close)<=0)
             return result(SignalReason.CHOP)
-        val costs=2*settings.fee+settings.maxSpread
+        val costs=2*settings.fee+settings.maxSpread+2*ExecutionModel.SLIPPAGE
         if(range<max(costs*1.5,(settings.target+costs)*0.5)) return result(SignalReason.RANGE)
         val meanRange=bars.takeLast(11).zipWithNext().map { (prev,c) ->
             max(c.high-c.low,max(abs(c.high-prev.close),abs(c.low-prev.close)))/c.close
