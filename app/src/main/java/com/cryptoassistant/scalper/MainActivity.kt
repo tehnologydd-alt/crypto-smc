@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private var summaryPlot:List<Double> = emptyList()
     private var fundingKey:Pair<VirtualAccount,Int>?=null
     private lateinit var runtimeDetails:TextView
+    private lateinit var trackingLabel:TextView
     private lateinit var serviceButton: Button
     private var serviceError: String?=null
     private var symbol = "BTCUSDT"
@@ -219,6 +220,8 @@ class MainActivity : Activity() {
         panel=newPage()
         val radar=card()
         heading(radar,"РАДАР · 5 АКТИВОВ")
+        trackingLabel=field(radar,"",12,muted)
+        action(radar,"Выбрать отслеживаемые пары") { chooseTrackedAssets() }
         assets.forEachIndexed { index,name ->
             if(index>0) line(radar)
             val r=row(); radar.addView(r,LinearLayout.LayoutParams(-1,dp(58)))
@@ -277,6 +280,9 @@ class MainActivity : Activity() {
         allHistoryButton=action(journal,"Показать ещё") { historyLimit+=30; renderedHistorySize=-1; render() }
         // Settings
         panel=newPage()
+        val tracking=card(); heading(tracking,"ОТСЛЕЖИВАЕМЫЕ ПАРЫ")
+        field(tracking,"Для диагностики начните с одной пары. Открытые позиции всегда остаются под наблюдением.",12,muted)
+        action(tracking,"Выбрать пары",true) { chooseTrackedAssets() }
         val config=card(); heading(config,"ПАРАМЕТРЫ НОВЫХ СДЕЛОК")
         configLabel=field(config,"",14)
         action(config,"Изменить параметры",true) { editSettings() }
@@ -312,7 +318,7 @@ class MainActivity : Activity() {
         runtimeDetails=field(performance,"",12,muted)
         field(performance,"Расход аккумулятора зависит от сети и Android. Котировки открытых позиций не прореживаются.",11,muted)
         val about=card(); heading(about,"О ПРОГРАММЕ")
-        field(about,"Crypto Assistant · v1.0.0-rc3",16,white,true)
+        field(about,"Crypto Assistant · v1.0.0-rc4",16,white,true)
         field(about,"Binance USDⓈ-M · EMA 9 / 21 / 50 · M1 + M5\nТолько виртуальная торговля",13,muted)
         val bar=row().apply { setBackgroundColor(surface); setPadding(dp(3),dp(5),dp(3),dp(5)) }
         root.addView(bar,LinearLayout.LayoutParams(-1,dp(64)))
@@ -456,6 +462,25 @@ class MainActivity : Activity() {
             }
         }
     }
+    private fun chooseTrackedAssets() {
+        val checked=assets.map { it in runtime.selectedAssets }.toBooleanArray()
+        val dialog=AlertDialog.Builder(this).setTitle("Отслеживаемые пары")
+            .setMultiChoiceItems(assets.toTypedArray(),checked) { _,i,value -> checked[i]=value }
+            .setNegativeButton("Отмена",null).setPositiveButton("Применить",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val names=assets.filterIndexed { i,_->checked[i] }.toSet()
+                if(names.isEmpty()) {
+                    Toast.makeText(this,"Выберите хотя бы одну пару",Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                runtime.setTrackedAssets(names)
+                if(symbol !in runtime.monitoredAssets) showAsset(names.first())
+                render(); dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
     private fun showAsset(name: String) {
         symbol=name
         prefs.edit().putString("symbol",symbol).apply()
@@ -572,8 +597,11 @@ class MainActivity : Activity() {
         val count=runtime.activeCount
         (emptyPositions.parent as View).visibility=if(count==0) View.VISIBLE else View.GONE
         val dataReady=runtime.readyCount(now)
-        headerStatus.text=if(storageError!=null || serviceError!=null) "ОШИБКА" else if(runtime.running) "● "+dataReady+"/5" else "● OFF"
-        headerStatus.setTextColor(if(storageError!=null || serviceError!=null) red else if(runtime.running && dataReady==assets.size) green else muted)
+        val monitored=runtime.monitoredAssets
+        trackingLabel.text="Наблюдение: "+monitored.size+" · "+runtime.selectedAssets.joinToString(", ")
+            +(if(monitored.size>runtime.selectedAssets.size) " · + открытые позиции" else "")
+        headerStatus.text=if(storageError!=null || serviceError!=null) "ОШИБКА" else if(runtime.running) "● "+dataReady+"/"+monitored.size else "● OFF"
+        headerStatus.setTextColor(if(storageError!=null || serviceError!=null) red else if(runtime.running && dataReady==monitored.size) green else muted)
         accountValue.text=if(storageReady) money(account.balance)+" USDT" else "—"
         accountDelta.text=if(storageReady) "Торговый итог "+signed(total)+" USDT" else "—"
         accountDelta.setTextColor(if(total>=0) green else red)
@@ -603,7 +631,7 @@ class MainActivity : Activity() {
             val valid=mq!=null && now-mq.time in 0..3000
             val marketReady=valid && m.historyReady && now-m.marketAt in 0..5000 && m.engine.m1.ready && m.engine.m5.ready
             val rate=if(mp!=null && mq!=null && valid) mp.netRate(mq.exit(mp.side)) else null
-            val direction=if(mp!=null) mp.side.name else if(marketReady) m.engine.signal()?.name ?: "НЕТ СИГНАЛА" else "ОЖИДАНИЕ"
+            val direction=if(name !in monitored) "ВЫКЛ" else if(mp!=null) mp.side.name else if(marketReady) m.engine.signal()?.name ?: "НЕТ СИГНАЛА" else "ОЖИДАНИЕ"
             val (signal,value,spark)=radarRows.getValue(name)
             signal.text=(if(name==symbol) "▸ " else "")+direction
             signal.setTextColor(when(direction) { "LONG"->green; "SHORT"->red; else->muted })
@@ -675,7 +703,7 @@ class MainActivity : Activity() {
         }
         if(tab==4) {
             runtimeDetails.text="Котировок получено: "+runtime.receivedQuotes()+"\nПереподключений: "+runtime.reconnectCount()+
-                "\nАктивы с актуальными данными: "+dataReady+"/"+assets.size+
+                "\nАктивы с актуальными данными: "+dataReady+"/"+monitored.size+
                 "\nWebSocket: 2 общих потока\nREST: до 3 одновременных загрузок\nИстория свечей: до 300 на интервал"
         }
         val s=engine.settings
