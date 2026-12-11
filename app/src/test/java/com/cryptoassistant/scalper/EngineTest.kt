@@ -247,6 +247,38 @@ class EngineTest {
         assertNotNull(e.position)
         assertEquals(SignalReason.ENTERED,e.lastDecision?.reason)
     }
+    @Test fun executionPricesIncludeSlippageAndFunding() {
+        for(side in Side.entries) {
+            val p=Position(side,100.0,0.5,Settings(),1000L,slippage=0.0001,maintenanceRate=0.005,funding=-0.02)
+            assertEquals(p.stopNet,p.netRate(p.stopPrice()),1e-10)
+            assertEquals(p.settings.target,p.netRate(p.targetPrice()),1e-10)
+            assertTrue(p.net(100.0)<-0.02)
+            val liq=p.liquidationPrice()!!
+            assertTrue(p.liquidated(liq*(1-side.sign*0.0001)))
+            assertFalse(p.liquidated(liq*(1+side.sign*0.0001)))
+        }
+        assertEquals(-0.05,ExecutionModel.funding(Side.LONG,0.5,100.0,0.001),1e-10)
+        assertEquals(0.05,ExecutionModel.funding(Side.SHORT,0.5,100.0,0.001),1e-10)
+    }
+    @Test fun fundingIsAppliedOnceAndMissingBoundaryIsFlagged() {
+        val p=Position(Side.LONG,100.0,0.5,Settings(),1000L,slippage=0.0001,maintenanceRate=0.005,nextFunding=20000L)
+        val store=MemoryLedger(LedgerSnapshot(100.0,emptyList(),listOf(SavedPosition("BTCUSDT",p,0L)),emptyMap()))
+        val account=VirtualAccount().apply { attach(store,setOf("BTCUSDT")) }
+        val e=Engine(account,true).also { it.restore() }
+        e.markTick(MarkTick(100.0,0.001,20000L,19000L),19000L)
+        e.markTick(MarkTick(100.0,0.002,40000L,20001L),20001L)
+        e.markTick(MarkTick(100.0,0.002,40000L,21000L),21000L)
+        assertEquals(-0.05,e.position!!.funding,1e-10)
+        e.invalidate()
+        e.markTick(MarkTick(100.0,0.002,60000L,41000L),41000L)
+        assertTrue(e.position!!.fundingIncomplete)
+        assertEquals(-0.05,e.position!!.funding,1e-10)
+        assertEquals(e.position,store.snapshot.positions.single().position)
+        e.markTick(MarkTick(79.0,0.002,60000L,42000L),42000L)
+        e.quote(Quote(79.0,79.01,42000L),42000L)
+        assertEquals("LIQUIDATION",account.history.single().reason)
+        assertEquals(90.0,account.balance,1e-10)
+    }
     @Test fun staleQuoteCannotOpen() {
         val e=Engine()
         e.enabled=true
