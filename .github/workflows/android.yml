@@ -29,7 +29,33 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Restore persistent debug signing key if configured
+        shell: bash
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
+            chmod 600 "$HOME/.android/debug.keystore"
+            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
+          else
+            echo "::warning::No persistent debug signing key configured; upgrade compatibility is not guaranteed."
+          fi
       - run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify APK and record signing certificate
+        shell: bash
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk > apk-signature.txt
+          sha256sum app/build/outputs/apk/debug/app-debug.apk > apk-sha256.txt
+          cat apk-signature.txt
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: apk-verification
+          path: |
+            apk-signature.txt
+            apk-sha256.txt
       - uses: actions/upload-artifact@v4
         if: success()
         with:
